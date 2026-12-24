@@ -1,0 +1,1291 @@
+import os
+import re
+import sys
+import glob
+import json
+import time
+import math
+import base64
+import shutil
+import socket
+import tempfile
+import subprocess
+import requests
+
+# Ensure live unbuffered logs on GitHub Actions
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
+# Optional third-party imports with safe fallbacks
+try:
+    import yt_dlp
+    HAS_YTDLP = True
+except ImportError:
+    yt_dlp = None
+    HAS_YTDLP = False
+
+try:
+    from youtube_transcript_api import YouTubeTranscriptApi
+    HAS_YT_TRANSCRIPT = True
+except ImportError:
+    YouTubeTranscriptApi = None
+    HAS_YT_TRANSCRIPT = False
+
+try:
+    from curl_cffi import requests as cffi_requests
+    HAS_CFFI = True
+except ImportError:
+    cffi_requests = None
+    HAS_CFFI = False
+
+try:
+    from google.oauth2.credentials import Credentials
+    from google.auth.transport.requests import Request as GoogleAuthRequest
+    from googleapiclient.discovery import build as google_build
+    HAS_GOOGLE_API = True
+except ImportError:
+    Credentials = None
+    GoogleAuthRequest = None
+    google_build = None
+    HAS_GOOGLE_API = False
+
+
+# ==================================================================
+# Configuration (ALL Secrets Loaded from Environment / GitHub Secrets)
+# ==================================================================
+CUSTOM_VIDEO_URL = os.getenv("CUSTOM_VIDEO_URL", "").strip()
+MOVIE_TITLE = os.getenv("MOVIE_TITLE", "").strip()
+EXTRA_LABELS = [
+    lbl.strip()
+    for lbl in os.getenv("EXTRA_LABELS", "").split(",")
+    if lbl.strip()
+]
+
+# Episode Splitting & Telegram 20MB-Safe Encoding Settings
+EPISODE_DURATION = int(os.getenv("EPISODE_DURATION", "300"))      # 300s = 5-minute episodes
+MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "14400"))  # Up to 4 hours
+TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "360k").strip()  # ~15.5MB per 5-min 480p MP4
+MAX_TG_FILE_MB = 19.0  # Strictly under Telegram Bot API 20MB getFile limit
+
+# Cloudflare Worker Stream Proxy + Telegram Storage Channel
+CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_STORAGE_CHAT_ID = (
+    os.getenv("TELEGRAM_STORAGE_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or ""
+).strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+
+# Gemini & Groq AI Keys (Multi-key rotation preserved)
+GEMINI_API_KEYS = [
+    k.strip()
+    for k in (os.getenv("GEMINI_API_KEYS") or os.getenv("GEMINI_API_KEY") or "").split(",")
+    if k.strip()
+]
+GEMINI_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GEMINI_MODELS",
+        "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash",
+    ).split(",")
+    if m.strip()
+]
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+RAPIDAPI_KEY = os.getenv("RAPIDAPI_KEY", "").strip()
+RAPIDAPI_HOST = os.getenv("RAPIDAPI_HOST", "youtube-v2.p.rapidapi.com").strip()
+
+# Blogger API v3 Credentials (Headless OAuth2 Refresh Token for GitHub Actions)
+BLOGGER_BLOG_ID = os.getenv("BLOGGER_BLOG_ID", "").strip()
+BLOGGER_CLIENT_ID = (os.getenv("BLOGGER_CLIENT_ID") or os.getenv("YT_CLIENT_ID") or "").strip()
+BLOGGER_CLIENT_SECRET = (os.getenv("BLOGGER_CLIENT_SECRET") or os.getenv("YT_CLIENT_SECRET") or "").strip()
+BLOGGER_REFRESH_TOKEN = os.getenv("BLOGGER_REFRESH_TOKEN", "").strip()
+PUBLISH_AS_DRAFT = os.getenv("PUBLISH_AS_DRAFT", "false").lower() == "true"
+
+# Adsterra / Monetag Settings
+DIRECT_LINK_URL = os.getenv("DIRECT_LINK_URL", "").strip()
+UNLOCK_WAIT_SECONDS = int(os.getenv("UNLOCK_WAIT_SECONDS", "5"))
+TOP_AD_HTML = os.getenv("TOP_AD_HTML", "").strip()
+MIDDLE_AD_HTML = os.getenv("MIDDLE_AD_HTML", "").strip()
+BOTTOM_AD_HTML = os.getenv("BOTTOM_AD_HTML", "").strip()
+COMMUNITY_JOIN_URL = os.getenv("COMMUNITY_JOIN_URL", "").strip()
+
+# YouTube Cookies & WARP Proxy (Preserved from original bot)
+YT_COOKIES_B64 = os.getenv("YT_COOKIES_B64", "").strip()
+YT_COOKIES = os.getenv("YT_COOKIES", "").strip()
+ENABLE_WARP_PROXY = os.getenv("ENABLE_WARP_PROXY", "false").lower() == "true"
+
+WARP_PROXY = None
+_CLOUD_ENV_READY = False
+_TEMP_COOKIE_PATH = None
+_GEMINI_KEY_IDX = 0
+
+
+# ==================================================================
+# Cookie Helper & Cloud Proxy Setup (Preserved)
+# ==================================================================
+def prepare_cookies_file(wd=None):
+    global _TEMP_COOKIE_PATH
+    raw_data = ""
+    if YT_COOKIES_B64:
+        try:
+            raw_data = base64.b64decode(YT_COOKIES_B64).decode("utf-8", errors="ignore")
+        except Exception as e:
+            print(f"Warning: Could not decode YT_COOKIES_B64: {e}")
+    elif YT_COOKIES:
+        raw_data = YT_COOKIES
+
+    if not raw_data.strip():
+        return None
+
+    lines = ["# Netscape HTTP Cookie File", "# https://curl.haxx.se/rfc/cookie_spec.html", ""]
+    for raw_line in raw_data.strip().splitlines():
+        s = raw_line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split(None, 6)
+        if len(parts) == 7:
+            lines.append("\t".join(parts))
+
+    if len(lines) <= 3:
+        return None
+
+    base_dir = wd or tempfile.gettempdir()
+    cookie_path = os.path.join(base_dir, "yt_cookies_runtime.txt")
+    with open(cookie_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    _TEMP_COOKIE_PATH = cookie_path
+    return cookie_path
+
+
+def _is_port_open(host, port):
+    try:
+        with socket.create_connection((host, port), timeout=1.5):
+            return True
+    except Exception:
+        return False
+
+
+def _verify_proxy_works(proxy_url):
+    try:
+        r = requests.get(
+            "https://www.youtube.com/generate_204",
+            proxies={"http": proxy_url, "https": proxy_url},
+            timeout=6,
+        )
+        return r.status_code in (200, 204)
+    except Exception:
+        return False
+
+
+def ensure_cloud_bypass_env():
+    global WARP_PROXY, _CLOUD_ENV_READY
+    if _CLOUD_ENV_READY:
+        return
+    _CLOUD_ENV_READY = True
+    if not ENABLE_WARP_PROXY:
+        WARP_PROXY = None
+        return
+
+    candidate = "socks5h://127.0.0.1:1080"
+    if _is_port_open("127.0.0.1", 1080) and _verify_proxy_works(candidate):
+        WARP_PROXY = candidate
+        return
+
+    print("Setting up Cloudflare WARP proxy...")
+    try:
+        warp_dir = os.path.join(tempfile.gettempdir(), "warp_proxy")
+        os.makedirs(warp_dir, exist_ok=True)
+        wgcf_bin = os.path.join(warp_dir, "wgcf")
+        wp_bin = os.path.join(warp_dir, "wireproxy")
+
+        if not os.path.exists(wgcf_bin):
+            subprocess.run(
+                [
+                    "curl", "-fsSL", "-o", wgcf_bin,
+                    "https://github.com/ViRb3/wgcf/releases/download/v2.2.22/wgcf_2.2.22_linux_amd64",
+                ],
+                check=True,
+                timeout=30,
+            )
+            os.chmod(wgcf_bin, 0o755)
+
+        if not os.path.exists(wp_bin):
+            wp_tar = os.path.join(warp_dir, "wireproxy.tar.gz")
+            subprocess.run(
+                [
+                    "curl", "-fsSL", "-o", wp_tar,
+                    "https://github.com/pufferffish/wireproxy/releases/download/v1.0.9/wireproxy_linux_amd64.tar.gz",
+                ],
+                check=True,
+                timeout=30,
+            )
+            subprocess.run(["tar", "-xzf", wp_tar, "-C", warp_dir], check=True, timeout=15)
+            os.chmod(wp_bin, 0o755)
+
+        acct_toml = os.path.join(warp_dir, "wgcf-account.toml")
+        prof_conf = os.path.join(warp_dir, "wgcf-profile.conf")
+        if not os.path.exists(acct_toml):
+            subprocess.run(
+                [wgcf_bin, "register", "--accept-tos"],
+                cwd=warp_dir,
+                check=True,
+                timeout=25,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        subprocess.run(
+            [wgcf_bin, "generate"],
+            cwd=warp_dir,
+            check=True,
+            timeout=20,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        with open(prof_conf, "r", encoding="utf-8") as f:
+            conf_text = f.read()
+        if "[Socks5]" not in conf_text:
+            with open(prof_conf, "a", encoding="utf-8") as f:
+                f.write("\n[Socks5]\nBindAddress = 127.0.0.1:1080\n")
+
+        subprocess.Popen(
+            [wp_bin, "-c", prof_conf],
+            cwd=warp_dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        for _ in range(10):
+            time.sleep(0.5)
+            if _is_port_open("127.0.0.1", 1080):
+                if _verify_proxy_works(candidate):
+                    WARP_PROXY = candidate
+                    print("Cloudflare WARP proxy verified and active!")
+                else:
+                    WARP_PROXY = None
+                break
+    except Exception as e:
+        print(f"WARP proxy skipped: {str(e)[:120]}")
+        WARP_PROXY = None
+
+
+def http_get(url, params=None, headers=None, timeout=25, use_proxy=False):
+    proxies = {"http": WARP_PROXY, "https": WARP_PROXY} if (use_proxy and WARP_PROXY) else None
+    if HAS_CFFI:
+        try:
+            return cffi_requests.get(
+                url,
+                params=params,
+                headers=headers,
+                proxies=proxies,
+                impersonate="chrome120",
+                timeout=timeout,
+            )
+        except Exception:
+            pass
+    return requests.get(url, params=params, headers=headers, proxies=proxies, timeout=timeout)
+
+
+def run(cmd, timeout=1800):
+    try:
+        subprocess.run(
+            cmd,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+    except subprocess.CalledProcessError as e:
+        err = (e.stderr or b"").decode("utf-8", "ignore")[-1000:]
+        raise Exception(f"Command failed: {cmd[0]} -> {err}")
+    except subprocess.TimeoutExpired:
+        raise Exception(f"Command timed out after {timeout}s: {cmd[0]}")
+
+
+def media_duration(path):
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", path],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+        ).stdout
+        return float(json.loads(out)["format"]["duration"])
+    except Exception:
+        return 0.0
+
+
+def extract_video_id(url_or_id):
+    s = (url_or_id or "").strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
+        return s
+    m = re.search(r"(?:v=|/videos/|/embed/|youtu\.be/|/shorts/)([A-Za-z0-9_-]{11})", s)
+    return m.group(1) if m else None
+
+
+def get_video_title_oembed(vid):
+    try:
+        r = requests.get(
+            f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={vid}&format=json",
+            timeout=10,
+        )
+        if r.status_code == 200:
+            return r.json().get("title", "Sinhala Sub Movie")
+    except Exception:
+        pass
+    return "Sinhala Sub Movie"
+
+
+def _cleanup_partial(dest):
+    for f in glob.glob(dest + "*"):
+        try:
+            os.remove(f)
+        except Exception:
+            pass
+
+
+def is_valid_video(path):
+    if not os.path.exists(path) or os.path.getsize(path) < 50000:
+        return False
+    return media_duration(path) > 2.0
+
+
+def stream_download(url, dest, headers=None):
+    if not headers:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            )
+        }
+    _cleanup_partial(dest)
+    curl_cmd = [
+        "curl", "-L", "-sS", "--max-time", "300",
+        "-A", headers.get("User-Agent", "Mozilla/5.0"),
+    ]
+    if headers.get("Referer"):
+        curl_cmd += ["-e", headers["Referer"]]
+    curl_cmd += ["-o", dest, url]
+    run(curl_cmd, timeout=320)
+
+
+# ==================================================================
+# Video Download (Direct yt-dlp -> Web API -> pytubefix -> RapidAPI)
+# Preserved intact from your original bot!
+# ==================================================================
+def download_via_web_api(vid, dest):
+    print(f"Trying Web API fallback (OceanSaver / SaveNow) for {vid}...")
+    yt_url = f"https://www.youtube.com/watch?v={vid}"
+    title = get_video_title_oembed(vid)
+    host_configs = [
+        ("https://p.oceansaver.in", "https://y2down.cc", "https://p.oceansaver.in/ajax/progress.php"),
+        ("https://p.savenow.to", "https://y2down.cc", "https://p.savenow.to/ajax/progress.php"),
+    ]
+    for host, ref_origin, default_prog_ep in host_configs:
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Referer": f"{ref_origin}/",
+            "Origin": ref_origin,
+        }
+        for fmt in ["720", "480", "360"]:
+            try:
+                r = http_get(
+                    f"{host}/ajax/download.php",
+                    params={
+                        "copyright": "0",
+                        "format": fmt,
+                        "url": yt_url,
+                        "api": "dfcb6d76f2f6a9894gjkege8a4ab232222",
+                    },
+                    headers=headers,
+                    timeout=20,
+                )
+                if r.status_code != 200:
+                    continue
+                data = r.json()
+                if not data.get("success") or not data.get("id"):
+                    continue
+                job_id = data["id"]
+                title = data.get("title") or (data.get("info") or {}).get("title") or title
+                prog_url = data.get("progress_url") or f"{default_prog_ep}?id={job_id}"
+                download_url = None
+                for _ in range(40):
+                    time.sleep(2.5)
+                    try:
+                        pr = http_get(prog_url, headers=headers, timeout=15).json()
+                    except Exception:
+                        continue
+                    if pr.get("download_url") and (
+                        pr.get("progress") == 1000 or pr.get("success") in (1, True)
+                    ):
+                        download_url = pr["download_url"]
+                        break
+                    if str(pr.get("text", "")).lower() in ("error", "failed"):
+                        break
+                if not download_url:
+                    continue
+                if download_url.startswith("http://"):
+                    download_url = "https://" + download_url[7:]
+                stream_download(download_url, dest, headers=headers)
+                if is_valid_video(dest):
+                    print(f"Web API success ({host} {fmt}p)!")
+                    return title
+            except Exception as e:
+                print(f"{host} ({fmt}p) warning: {str(e)[:100]}")
+    raise Exception("Web API fallback failed.")
+
+
+def download_via_rapidapi(vid, dest):
+    if not RAPIDAPI_KEY:
+        raise Exception("RAPIDAPI_KEY not set.")
+    print(f"Trying RapidAPI stream fallback for {vid}...")
+    headers = {"x-rapidapi-key": RAPIDAPI_KEY, "x-rapidapi-host": RAPIDAPI_HOST}
+    title = get_video_title_oembed(vid)
+    for ep in ("/video/data", "/video/details"):
+        try:
+            r = requests.get(
+                f"https://{RAPIDAPI_HOST}{ep}",
+                headers=headers,
+                params={"video_id": vid},
+                timeout=20,
+            )
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            title = data.get("title") or title
+            urls = []
+
+            def _find(obj):
+                if isinstance(obj, dict):
+                    u = obj.get("url")
+                    mime = str(obj.get("mimeType") or obj.get("type") or "").lower()
+                    has_audio = obj.get("audioQuality") or ("mp4a" in mime)
+                    if u and isinstance(u, str) and u.startswith("http") and "video" in mime:
+                        urls.append((1 if has_audio else 0, u))
+                    for v in obj.values():
+                        _find(v)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        _find(item)
+
+            _find(data)
+            urls.sort(key=lambda x: x[0], reverse=True)
+            for _, stream_url in urls[:3]:
+                try:
+                    stream_download(stream_url, dest)
+                    if is_valid_video(dest):
+                        print("RapidAPI direct stream success!")
+                        return title
+                except Exception:
+                    continue
+        except Exception as e:
+            print(f"RapidAPI ({ep}) warning: {str(e)[:100]}")
+    raise Exception("RapidAPI did not return a downloadable stream.")
+
+
+def download_video(vid, dest):
+    ensure_cloud_bypass_env()
+    print(f"Downloading video {vid}...")
+    url = f"https://www.youtube.com/watch?v={vid}"
+    title = get_video_title_oembed(vid)
+
+    if HAS_YTDLP:
+        proxy_list = [None, WARP_PROXY] if WARP_PROXY else [None]
+        client_strategies = [
+            (["tv_downgraded", "web_embedded"], False, True),
+            (["android_vr", "tv_downgraded"], False, True),
+            (["mweb", "tv_downgraded"], True, False),
+            (["ios"], False, True),
+        ]
+        for proxy_url in proxy_list:
+            for client, use_cookies, skip_webpage in client_strategies:
+                _cleanup_partial(dest)
+                ext_args = {"player_client": client}
+                if skip_webpage:
+                    ext_args["player_skip"] = ["webpage"]
+                opts = {
+                    "format": "bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/b",
+                    "merge_output_format": "mp4",
+                    "outtmpl": dest,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "noplaylist": True,
+                    "nocheckcertificate": True,
+                    "geo_bypass": True,
+                    "force_ipv4": True,
+                    "retries": 2,
+                    "fragment_retries": 2,
+                    "extractor_retries": 2,
+                    "socket_timeout": 15,
+                    "extractor_args": {"youtube": ext_args},
+                }
+                if proxy_url:
+                    opts["proxy"] = proxy_url
+                if use_cookies and _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
+                    opts["cookiefile"] = _TEMP_COOKIE_PATH
+                try:
+                    with yt_dlp.YoutubeDL(opts) as ydl:
+                        info = ydl.extract_info(url, download=True)
+                    if not os.path.exists(dest):
+                        for f in glob.glob(dest + "*"):
+                            if f.endswith((".part", ".ytdl")):
+                                continue
+                            shutil.move(f, dest)
+                            break
+                    if is_valid_video(dest):
+                        dur = media_duration(dest)
+                        if dur >= MAX_VIDEO_DURATION:
+                            raise Exception(
+                                f"Video duration ({dur:.0f}s) exceeds limit ({MAX_VIDEO_DURATION}s)."
+                            )
+                        print(f"yt-dlp success (client={client}, dur={dur:.0f}s)")
+                        return (info or {}).get("title") or title
+                except Exception as e:
+                    print(f"yt-dlp ({client}) failed: {str(e)[:140]}")
+
+    try:
+        _cleanup_partial(dest)
+        return download_via_web_api(vid, dest)
+    except Exception as e:
+        print(f"Web API fallback note: {e}")
+
+    try:
+        from pytubefix import YouTube
+        for client in ["WEB", "ANDROID_VR", "MWEB", "IOS"]:
+            try:
+                _cleanup_partial(dest)
+                yt = YouTube(url, client=client)
+                stream = (
+                    yt.streams.filter(progressive=True, file_extension="mp4")
+                    .order_by("resolution")
+                    .desc()
+                    .first()
+                )
+                if stream:
+                    stream.download(
+                        output_path=os.path.dirname(os.path.abspath(dest)),
+                        filename=os.path.basename(dest),
+                    )
+                if is_valid_video(dest):
+                    print(f"pytubefix success ({client})!")
+                    return yt.title or title
+            except Exception as e:
+                print(f"pytubefix ({client}) failed: {str(e)[:120]}")
+    except ImportError:
+        pass
+
+    try:
+        _cleanup_partial(dest)
+        return download_via_rapidapi(vid, dest)
+    except Exception as e:
+        print(f"RapidAPI fallback note: {e}")
+
+    raise Exception(f"Failed to download video {vid}.")
+
+
+# ==================================================================
+# Transcript Extraction (YouTube Captions -> Chunked Groq Whisper)
+# ==================================================================
+def _parse_vtt_or_srt_segments(sub_path):
+    segments = []
+    try:
+        with open(sub_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+    except Exception:
+        return []
+
+    time_re = re.compile(
+        r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})"
+    )
+
+    def _to_sec(h, m, s, ms):
+        return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+
+    blocks = re.split(r"\r?\n\r?\n", content)
+    last_text = ""
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        t_idx = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
+        if t_idx is None:
+            continue
+        m = time_re.search(lines[t_idx])
+        if not m:
+            continue
+        start = _to_sec(m.group(1), m.group(2), m.group(3), m.group(4))
+        end = _to_sec(m.group(5), m.group(6), m.group(7), m.group(8))
+        raw_text = " ".join(lines[t_idx + 1 :])
+        clean = re.sub(r"<[^>]+>", "", raw_text)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        if clean and clean != last_text:
+            segments.append({"start": start, "end": end, "text": clean})
+            last_text = clean
+    return segments
+
+
+def fetch_youtube_transcript(vid, wd):
+    if HAS_YT_TRANSCRIPT:
+        try:
+            api = YouTubeTranscriptApi()
+            if hasattr(api, "fetch"):
+                fetched = api.fetch(vid, languages=["en", "en-US", "en-GB", "si", "ko", "ja", "hi"])
+                segs = [
+                    {
+                        "start": float(item.start),
+                        "end": float(item.start + item.duration),
+                        "text": str(item.text).replace("\n", " ").strip(),
+                    }
+                    for item in fetched
+                    if str(item.text).strip()
+                ]
+            else:
+                raw = YouTubeTranscriptApi.get_transcript(vid, languages=["en", "en-US", "en-GB", "si"])
+                segs = [
+                    {
+                        "start": float(item["start"]),
+                        "end": float(item["start"] + item.get("duration", 2.0)),
+                        "text": str(item["text"]).replace("\n", " ").strip(),
+                    }
+                    for item in raw
+                    if str(item.get("text", "")).strip()
+                ]
+            if segs:
+                print(f"Fetched {len(segs)} caption lines via youtube-transcript-api.")
+                return segs
+        except Exception as e:
+            print(f"youtube-transcript-api note: {str(e)[:120]}")
+
+    if HAS_YTDLP:
+        try:
+            sub_tmpl = os.path.join(wd, "subs")
+            opts = {
+                "skip_download": True,
+                "writesubtitles": True,
+                "writeautomaticsub": True,
+                "subtitleslangs": ["en", "si"],
+                "subtitlesformat": "vtt/srt/best",
+                "outtmpl": sub_tmpl,
+                "quiet": True,
+                "no_warnings": True,
+                "socket_timeout": 15,
+            }
+            if _TEMP_COOKIE_PATH and os.path.exists(_TEMP_COOKIE_PATH):
+                opts["cookiefile"] = _TEMP_COOKIE_PATH
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([f"https://www.youtube.com/watch?v={vid}"])
+            for sp in glob.glob(sub_tmpl + "*.vtt") + glob.glob(sub_tmpl + "*.srt"):
+                segs = _parse_vtt_or_srt_segments(sp)
+                if segs:
+                    print(f"Fetched {len(segs)} caption lines via yt-dlp subtitles.")
+                    return segs
+        except Exception as e:
+            print(f"yt-dlp subtitle note: {str(e)[:120]}")
+
+    return []
+
+
+def transcribe_long_audio_groq(video_path, wd):
+    if not GROQ_API_KEY:
+        return []
+    print("Transcribing audio in chunks via Groq Whisper...")
+    total_dur = media_duration(video_path)
+    if total_dur <= 0:
+        return []
+
+    chunk_sec = 540
+    all_segments = []
+    num_chunks = max(1, math.ceil(total_dur / chunk_sec))
+    url = "https://api.groq.com/openai/v1/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}"}
+
+    for idx in range(num_chunks):
+        offset = idx * chunk_sec
+        part_mp3 = os.path.join(wd, f"whisper_part_{idx}.mp3")
+        try:
+            run(
+                [
+                    "ffmpeg", "-y", "-ss", f"{offset:.2f}", "-t", f"{chunk_sec:.2f}",
+                    "-i", video_path, "-vn", "-map", "0:a:0", "-ac", "1", "-ar", "16000",
+                    "-b:a", "48k", part_mp3,
+                ],
+                timeout=180,
+            )
+            if not os.path.exists(part_mp3) or os.path.getsize(part_mp3) < 500:
+                continue
+            with open(part_mp3, "rb") as f:
+                res = requests.post(
+                    url,
+                    headers=headers,
+                    files={"file": f},
+                    data={
+                        "model": "whisper-large-v3-turbo",
+                        "response_format": "verbose_json",
+                    },
+                    timeout=180,
+                )
+            res.raise_for_status()
+            for seg in res.json().get("segments", []):
+                txt = (seg.get("text") or "").strip()
+                if txt:
+                    all_segments.append(
+                        {
+                            "start": float(seg.get("start", 0.0)) + offset,
+                            "end": float(seg.get("end", 0.0)) + offset,
+                            "text": txt,
+                        }
+                    )
+        except Exception as e:
+            print(f"Groq Whisper chunk {idx + 1}/{num_chunks} warning: {str(e)[:140]}")
+
+    return all_segments
+
+
+# ==================================================================
+# AI Engine: Gemini (Multi-Key Rotation) -> Groq Fallback
+# ==================================================================
+def gemini_generate(system_prompt, user_prompt, max_tokens=8192, temperature=0.3, timeout=75):
+    global _GEMINI_KEY_IDX
+    if not GEMINI_API_KEYS:
+        raise Exception("GEMINI_API_KEY is not set.")
+    last_err = None
+    num_keys = len(GEMINI_API_KEYS)
+
+    for model in GEMINI_MODELS:
+        for attempt in range(num_keys):
+            key = GEMINI_API_KEYS[(_GEMINI_KEY_IDX + attempt) % num_keys]
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model}:generateContent"
+            )
+            headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            payload = {
+                "system_instruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+                "generationConfig": {
+                    "maxOutputTokens": max_tokens,
+                    "temperature": float(temperature),
+                },
+            }
+            try:
+                r = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
+                if r.status_code == 429:
+                    last_err = f"{model} rate-limited (429)"
+                    _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                    time.sleep(2.5)
+                    continue
+                if r.status_code != 200:
+                    last_err = f"{model} HTTP {r.status_code}: {r.text[:180]}"
+                    continue
+                data = r.json()
+                candidates = data.get("candidates") or []
+                if candidates:
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    non_thought = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                    text = "".join(non_thought if non_thought else [p.get("text", "") for p in parts]).strip()
+                    if text:
+                        _GEMINI_KEY_IDX = (_GEMINI_KEY_IDX + 1) % num_keys
+                        print(f" [AI Engine: Gemini {model}]")
+                        return text
+            except Exception as e:
+                last_err = str(e)
+    raise Exception(f"All Gemini models/keys failed: {last_err}")
+
+
+def groq_chat(system_prompt, user_prompt, max_tokens=4096):
+    if not GROQ_API_KEY:
+        raise Exception("GROQ_API_KEY is not set.")
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"}
+    last_err = None
+    for model_name in ("llama-3.3-70b-versatile", "llama-3.1-8b-instant"):
+        try:
+            payload = {
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.3,
+                "max_tokens": max_tokens,
+            }
+            r = requests.post(url, headers=headers, json=payload, timeout=90)
+            if r.status_code != 200:
+                last_err = f"{model_name} HTTP {r.status_code}: {r.text[:160]}"
+                continue
+            content = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            content = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL).strip()
+            if content:
+                print(f" [AI Fallback: Groq {model_name}]")
+                return content
+        except Exception as e:
+            last_err = str(e)
+    raise Exception(f"All Groq models failed: {last_err}")
+
+
+def ai_generate(system_prompt, user_prompt, max_tokens=8192):
+    if GEMINI_API_KEYS:
+        try:
+            return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens)
+        except Exception as e:
+            print(f"Gemini warning ({str(e)[:120]}), trying Groq fallback...")
+    if GROQ_API_KEY:
+        return groq_chat(system_prompt, user_prompt, max_tokens=min(max_tokens, 4096))
+    raise Exception("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
+
+
+# ==================================================================
+# 5-Minute MP4 Cutter (480p, <19MB for Telegram Bot API Streaming)
+# ==================================================================
+def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
+    """
+    Cuts a 5-minute 480p MP4 clip with +faststart (instant browser playback & seeking)
+    guaranteed under 19MB so Cloudflare Worker can stream it via Telegram Bot API getFile.
+    """
+    def _encode(v_bitrate):
+        run(
+            [
+                "ffmpeg", "-y",
+                "-ss", f"{start_sec:.2f}",
+                "-t", f"{duration_sec:.2f}",
+                "-i", src_video,
+                "-vf", "scale=-2:480",
+                "-c:v", "libx264", "-preset", "veryfast",
+                "-b:v", v_bitrate, "-maxrate", v_bitrate, "-bufsize", "720k",
+                "-c:a", "aac", "-b:a", "64k", "-ac", "2",
+                "-movflags", "+faststart",
+                out_mp4,
+            ],
+            timeout=600,
+        )
+
+    _encode(TARGET_VIDEO_BITRATE)
+    size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
+    if size_mb > MAX_TG_FILE_MB:
+        print(f"Clip is {size_mb:.1f} MB (> {MAX_TG_FILE_MB} MB), re-encoding at 280k...")
+        _encode("280k")
+        size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
+    print(f"Encoded 5-min 480p clip: {os.path.basename(out_mp4)} ({size_mb:.1f} MB)")
+    return out_mp4
+
+
+def upload_episode_to_telegram_storage(mp4_path, caption):
+    """
+    Uploads the 5-minute MP4 clip to your private Telegram Storage Channel as a document
+    (so Telegram keeps the exact MP4 intact) and returns its permanent file_id.
+    """
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID):
+        raise Exception("Set TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID in GitHub Secrets.")
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
+    with open(mp4_path, "rb") as f:
+        r = requests.post(
+            url,
+            data={"chat_id": TELEGRAM_STORAGE_CHAT_ID, "caption": caption[:1024]},
+            files={"document": (os.path.basename(mp4_path), f, "video/mp4")},
+            timeout=300,
+        )
+    r.raise_for_status()
+    res_json = r.json()
+    if not res_json.get("ok"):
+        raise Exception(f"Telegram upload failed: {res_json}")
+    doc = (res_json.get("result") or {}).get("document") or (res_json.get("result") or {}).get("video")
+    file_id = (doc or {}).get("file_id")
+    if not file_id:
+        raise Exception(f"Telegram did not return a file_id: {res_json}")
+    return file_id
+
+
+# ==================================================================
+# Episode Subtitle Splitting (Reset to 0.0s per Episode) & Translation
+# ==================================================================
+def split_segments_into_episodes(segments, total_duration, ep_sec=EPISODE_DURATION):
+    num_eps = max(1, math.ceil(total_duration / ep_sec))
+    episodes = []
+    for i in range(num_eps):
+        ep_start = i * ep_sec
+        ep_end = min((i + 1) * ep_sec, total_duration)
+        ep_subs = []
+        for seg in segments or []:
+            s = float(seg["start"])
+            e = float(seg["end"])
+            if ep_start <= s < ep_end:
+                # Reset timestamps relative to 0.0s for this standalone 5-minute MP4!
+                ep_subs.append(
+                    {
+                        "s": round(max(0.0, s - ep_start), 2),
+                        "e": round(max(0.1, min(ep_end, e) - ep_start), 2),
+                        "t": seg["text"],
+                    }
+                )
+        episodes.append(
+            {
+                "number": i + 1,
+                "start": float(ep_start),
+                "duration": float(max(1.0, ep_end - ep_start)),
+                "subtitles": ep_subs,
+            }
+        )
+    return episodes
+
+
+def translate_episode_to_sinhala(movie_title, ep_num, subtitles):
+    if not subtitles:
+        return [], f"{movie_title} - {ep_num} වන කොටස සිංහල උපසිරැසි සමඟ."
+
+    sys_prompt = (
+        "You are a professional Sri Lankan Sinhala movie/drama subtitle translator. "
+        "Translate timed subtitles into natural, conversational spoken Sinhala. "
+        "Return ONLY valid raw JSON with no markdown code fences."
+    )
+
+    translated_all = []
+    recap_text = ""
+    batch_size = 45
+
+    for b_idx in range(0, len(subtitles), batch_size):
+        batch = subtitles[b_idx : b_idx + batch_size]
+        need_recap = (b_idx == 0)
+        recap_instr = (
+            'Also include a short engaging 2-3 sentence Sinhala recap in "recap".\n'
+            if need_recap
+            else 'Set "recap" to "".\n'
+        )
+        user_prompt = (
+            f'Movie/Drama: "{movie_title}" (Episode {ep_num})\n'
+            f"{recap_instr}"
+            'Return ONLY valid JSON: {"recap": "...", "subtitles": [{"s": 0.0, "e": 3.2, "t": "සිංහල උපසිරැසිය"}]}\n'
+            'Keep every "s" and "e" number EXACTLY identical to input.\n\n'
+            f"Input:\n{json.dumps(batch, ensure_ascii=False)}"
+        )
+        try:
+            raw = ai_generate(sys_prompt, user_prompt, max_tokens=8192)
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.DOTALL).strip()
+            m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+            data = json.loads(m.group(0) if m else raw)
+            if need_recap and data.get("recap"):
+                recap_text = str(data["recap"]).strip()
+            translated_all.extend(data.get("subtitles") or batch)
+        except Exception as e:
+            print(f"Episode {ep_num} batch {b_idx} translation fallback: {str(e)[:120]}")
+            translated_all.extend(batch)
+        time.sleep(0.8)
+
+    if not recap_text:
+        recap_text = f"{movie_title} - {ep_num} වන කොටස සිංහල උපසිරැසි සමඟ නරඹන්න."
+    return translated_all, recap_text
+
+
+# ==================================================================
+# Blogger Episode Post HTML (HTML5 <video> + Cloudflare Worker Stream)
+# ==================================================================
+def build_blogger_episode_html(
+    video_id,
+    stream_url,
+    movie_title,
+    ep_number,
+    total_episodes,
+    sinhala_subs,
+    sinhala_recap,
+    next_ep_url=None,
+):
+    subs_json = json.dumps(sinhala_subs, ensure_ascii=False)
+    thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+    if next_ep_url:
+        next_section_html = f"""
+  <div id="unlock-box-{ep_number}" style="text-align:center;margin:22px 0;padding:16px;background:#1c202d;border:1px solid rgba(229,9,20,0.4);border-radius:10px;">
+    <p style="margin:0 0 12px 0;font-size:15px;color:#f3f4f6;font-weight:600;">
+      ඊළඟ කොටස (Episode {ep_number + 1}) බලන්න පහත බටන් එක ඔබන්න
+    </p>
+    <button id="unlock-btn-{ep_number}" type="button" style="cursor:pointer;padding:13px 26px;background:#e50914;color:#fff;border:none;border-radius:8px;font-weight:bold;font-size:16px;">
+      🔓 Episode {ep_number + 1} Unlock කරන්න
+    </button>
+    <a id="next-link-{ep_number}" href="{next_ep_url}" style="display:none;padding:13px 26px;background:#16a34a;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;">
+      ▶ Episode {ep_number + 1} බලන්න &#8594;
+    </a>
+  </div>
+"""
+    else:
+        next_section_html = """
+  <div style="text-align:center;margin:20px 0;color:#9ca3af;font-size:15px;font-weight:600;">
+    ✅ මෙය මෙම කතාවේ අවසාන කොටසයි!
+  </div>
+"""
+
+    community_html = (
+        f"""
+  <div style="text-align:center;margin:18px 0;">
+    <a href="{COMMUNITY_JOIN_URL}" target="_blank" rel="noopener" style="display:inline-block;padding:11px 22px;background:#0088cc;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">
+      📢 අලුත් කතා දාපු ගමන් බලන්න අපේ Channel එකට Join වෙන්න
+    </a>
+  </div>
+"""
+        if COMMUNITY_JOIN_URL
+        else ""
+    )
+
+    return f"""
+<!-- Hidden YouTube Thumbnail so Blogger Homepage Card auto-detects featuredImage -->
+<img src="{thumb_url}" alt="{movie_title} Episode {ep_number}" style="display:none;"/>
+
+<div style="max-width:820px;margin:0 auto;line-height:1.6;">
+  <p style="font-size:14px;color:#9ca3af;margin-bottom:12px;">
+    <strong>{movie_title}</strong> — {ep_number} වන කොටස (මුළු කොටස් {total_episodes}න්) | Sinhala Subtitles
+  </p>
+
+  <div style="margin:12px 0;text-align:center;">{TOP_AD_HTML}</div>
+
+  <!-- Native HTML5 Video Player Streaming Directly from Telegram via Cloudflare Worker -->
+  <div style="position:relative;border-radius:10px;overflow:hidden;background:#000;">
+    <video id="ep-video-{ep_number}" controls="controls" playsinline="playsinline" preload="metadata" poster="{thumb_url}" style="width:100%;display:block;max-height:520px;background:#000;">
+      <source src="{stream_url}" type="video/mp4"/>
+      ඔබේ browser එක වීඩියෝ සඳහා සහය නොදක්වයි.
+    </video>
+  </div>
+
+  <!-- Real-time Synced Sinhala Subtitle Box -->
+  <div id="si-sub-box-{ep_number}" style="background:#000;color:#facc15;text-align:center;padding:14px 16px;margin-top:8px;border-radius:8px;border:1px solid rgba(250,204,21,0.25);min-height:58px;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;">
+    වීඩියෝව Play කරන්න — සිංහල උපසිරැසි මෙහි දිස්වේ
+  </div>
+
+  <div style="margin:18px 0;text-align:center;">{MIDDLE_AD_HTML}</div>
+
+  {next_section_html}
+
+  <div style="background:#1c202d;border-left:4px solid #e50914;padding:14px 18px;border-radius:8px;margin-top:16px;">
+    <h3 style="margin:0 0 8px 0;font-size:16px;color:#fff;">මෙම කොටසේ කතා සාරාංශය (Episode {ep_number} Recap)</h3>
+    <p style="margin:0;font-size:15px;color:#d1d5db;">{sinhala_recap}</p>
+  </div>
+
+  {community_html}
+
+  <div style="margin:18px 0;text-align:center;">{BOTTOM_AD_HTML}</div>
+</div>
+
+<script>
+(function() {{
+  var subs = {subs_json};
+  var video = document.getElementById("ep-video-{ep_number}");
+  var subBox = document.getElementById("si-sub-box-{ep_number}");
+
+  if (video && subBox) {{
+    video.addEventListener("timeupdate", function() {{
+      var t = video.currentTime;
+      var active = "";
+      for (var i = 0; i < subs.length; i++) {{
+        if (t >= subs[i].s && t <= subs[i].e) {{
+          active = subs[i].t;
+          break;
+        }}
+      }}
+      if (active) {{
+        subBox.textContent = active;
+      }}
+    }});
+  }}
+
+  var unlockBtn = document.getElementById("unlock-btn-{ep_number}");
+  var nextLink = document.getElementById("next-link-{ep_number}");
+  var directLink = "{DIRECT_LINK_URL}";
+  var waitSeconds = {UNLOCK_WAIT_SECONDS};
+
+  if (unlockBtn && nextLink) {{
+    unlockBtn.addEventListener("click", function() {{
+      if (directLink && directLink.indexOf("http") === 0) {{
+        window.open(directLink, "_blank", "noopener");
+      }}
+      unlockBtn.disabled = true;
+      unlockBtn.style.background = "#4b5563";
+      var remaining = waitSeconds;
+      unlockBtn.textContent = "⏳ රැඳී සිටින්න... " + remaining + "s";
+
+      var timer = setInterval(function() {{
+        remaining--;
+        if (remaining <= 0) {{
+          clearInterval(timer);
+          unlockBtn.style.display = "none";
+          nextLink.style.display = "inline-block";
+        }} else {{
+          unlockBtn.textContent = "⏳ රැඳී සිටින්න... " + remaining + "s";
+        }}
+      }}, 1000);
+    }});
+  }}
+}})();
+</script>
+"""
+
+
+# ==================================================================
+# Blogger API v3 Publisher (Headless Refresh Token for GitHub Actions)
+# ==================================================================
+def get_blogger_service():
+    if not HAS_GOOGLE_API:
+        raise Exception("google-api-python-client / google-auth not installed.")
+    if not (BLOGGER_BLOG_ID and BLOGGER_CLIENT_ID and BLOGGER_CLIENT_SECRET and BLOGGER_REFRESH_TOKEN):
+        raise Exception(
+            "Missing Blogger secrets! Set BLOGGER_BLOG_ID, BLOGGER_CLIENT_ID, "
+            "BLOGGER_CLIENT_SECRET, and BLOGGER_REFRESH_TOKEN."
+        )
+    creds = Credentials(
+        token=None,
+        refresh_token=BLOGGER_REFRESH_TOKEN,
+        token_uri="https://oauth2.googleapis.com/token",
+        client_id=BLOGGER_CLIENT_ID,
+        client_secret=BLOGGER_CLIENT_SECRET,
+        scopes=["https://www.googleapis.com/auth/blogger"],
+    )
+    creds.refresh(GoogleAuthRequest())
+    return google_build("blogger", "v3", credentials=creds)
+
+
+def publish_to_blogger(service, title, html_content, labels):
+    body = {
+        "kind": "blogger#post",
+        "blog": {"id": BLOGGER_BLOG_ID},
+        "title": title,
+        "content": html_content,
+        "labels": list(dict.fromkeys([lbl for lbl in labels if lbl])),
+    }
+    post = (
+        service.posts()
+        .insert(blogId=BLOGGER_BLOG_ID, body=body, isDraft=PUBLISH_AS_DRAFT)
+        .execute()
+    )
+    return post.get("url", "")
+
+
+def send_telegram_notice(chat_id, text):
+    if not (TELEGRAM_BOT_TOKEN and chat_id):
+        return
+    try:
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+            data={"chat_id": chat_id, "text": text[:4096], "parse_mode": "HTML"},
+            timeout=25,
+        )
+    except Exception as e:
+        print(f"Telegram notify warning: {str(e)[:120]}")
+
+
+# ==================================================================
+# Main Pipeline: Download -> Cut 5-Min MP4s -> Telegram Storage -> Blogger
+# ==================================================================
+def process_to_blogger(vid):
+    if not CF_WORKER_URL:
+        raise Exception("Missing CF_WORKER_URL secret! Deploy cloudflare_tg_stream_worker.js first.")
+
+    with tempfile.TemporaryDirectory() as wd:
+        prepare_cookies_file(wd)
+        src_video = os.path.join(wd, "in.mp4")
+
+        # 1. Always download full video using your multi-fallback download engine
+        orig_title = download_video(vid, src_video)
+        total_dur = media_duration(src_video)
+        if total_dur <= 0:
+            raise Exception("Downloaded video has invalid duration.")
+
+        # 2. Fetch YouTube captions or fallback to Groq Whisper audio transcription
+        segments = fetch_youtube_transcript(vid, wd)
+        if not segments:
+            segments = transcribe_long_audio_groq(src_video, wd)
+
+        movie_title = MOVIE_TITLE or orig_title
+        episodes = split_segments_into_episodes(segments, total_dur, ep_sec=EPISODE_DURATION)
+        total_eps = len(episodes)
+        print(f"Split '{movie_title}' ({total_dur:.0f}s) into {total_eps} standalone 5-min MP4 episodes.")
+
+        blogger_service = get_blogger_service()
+        next_ep_url = None
+        published = []
+
+        # Process & publish last episode -> Episode 1 so every Next Episode link works automatically
+        for ep in reversed(episodes):
+            ep_num = ep["number"]
+            ep_mp4 = os.path.join(wd, f"ep_{ep_num:03d}.mp4")
+
+            # A. Cut & encode 5-min 480p MP4 (<19MB)
+            cut_episode_mp4_for_telegram(src_video, ep["start"], ep["duration"], ep_mp4)
+
+            # B. Upload MP4 to private Telegram Storage Channel -> get file_id
+            file_id = upload_episode_to_telegram_storage(
+                ep_mp4, caption=f"{movie_title} - Episode {ep_num}/{total_eps}"
+            )
+            stream_url = f"{CF_WORKER_URL}/stream/{file_id}.mp4"
+            print(f"Uploaded Ep {ep_num} to Telegram Storage -> {stream_url}")
+
+            # Delete local temp episode MP4 immediately to save GitHub Runner disk space
+            if os.path.exists(ep_mp4):
+                os.remove(ep_mp4)
+
+            # C. Translate episode subtitles to Sinhala + generate Sinhala recap
+            print(f"Translating Episode {ep_num}/{total_eps} subtitles to Sinhala...")
+            si_subs, recap = translate_episode_to_sinhala(movie_title, ep_num, ep["subtitles"])
+
+            # D. Publish Blogger post with HTML5 <video> player + Synced Sinhala Subtitles
+            post_title = f"{movie_title} - Episode {ep_num} (Sinhala Sub)"
+            html_content = build_blogger_episode_html(
+                video_id=vid,
+                stream_url=stream_url,
+                movie_title=movie_title,
+                ep_number=ep_num,
+                total_episodes=total_eps,
+                sinhala_subs=si_subs,
+                sinhala_recap=recap,
+                next_ep_url=next_ep_url,
+            )
+
+            labels = [movie_title, "Sinhala Sub", "Episodes"] + EXTRA_LABELS
+            if ep_num == 1:
+                labels.append("Series")  # Shows 1 Drama Cover Card on Homepage!
+
+            post_url = publish_to_blogger(blogger_service, post_title, html_content, labels)
+            print(f"Published Episode {ep_num}/{total_eps}: {post_url or '(Draft)'}")
+            next_ep_url = post_url
+            published.append((ep_num, post_url))
+            time.sleep(2.0)
+
+        published.sort(key=lambda x: x[0])
+        ep1_url = published[0][1] if published else ""
+
+        msg = (
+            f"🎬 <b>{movie_title}</b> (සිංහල උපසිරැසි සමඟ)\n\n"
+            f"✅ මුළු කොටස් {total_eps}ම Telegram Storage + Blogger වෙත upload කළා!\n"
+            f"👉 1 වන කොටස: {ep1_url or 'Blogger Drafts'}"
+        )
+        send_telegram_notice(TELEGRAM_CHAT_ID, msg)
+        if TELEGRAM_CHANNEL_ID and ep1_url and not PUBLISH_AS_DRAFT:
+            send_telegram_notice(TELEGRAM_CHANNEL_ID, msg)
+
+
+def main():
+    url_input = CUSTOM_VIDEO_URL or (sys.argv[1] if len(sys.argv) > 1 else "")
+    vid = extract_video_id(url_input)
+    if not vid:
+        raise SystemExit(
+            "Provide a YouTube URL via CUSTOM_VIDEO_URL env var or CLI arg: "
+            "python blogger_episode_bot.py https://youtu.be/VIDEO_ID"
+        )
+
+    if not os.path.exists("done.txt"):
+        open("done.txt", "w", encoding="utf-8").close()
+    with open("done.txt", encoding="utf-8") as f:
+        done = set(line.strip() for line in f if line.strip())
+
+    if vid in done and os.getenv("FORCE_RUN", "false").lower() != "true":
+        print(f"{vid} is already in done.txt (set FORCE_RUN=true to re-run).")
+        return
+
+    process_to_blogger(vid)
+    with open("done.txt", "a", encoding="utf-8") as f:
+        f.write(vid + "\n")
+    print(f"{vid} සාර්ථකව Blogger වෙත upload කර අවසන් කළා!")
+
+
+if __name__ == "__main__":
+    main()
