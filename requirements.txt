@@ -1,8 +1,9 @@
-requests>=2.31.0
-yt-dlp>=2025.1.0
-youtube-transcript-api>=1.0.0
-google-api-python-client>=2.140.0
-google-auth>=2.34.0
-google-auth-oauthlib>=1.2.1
-curl_cffi>=0.7.0
-pytubefix>=8.0.0
+requests
+yt-dlp
+youtube-transcript-api
+curl_cffi
+pytubefix
+google-api-python-client
+google-auth
+google-auth-oauthlib
+telethon
