@@ -67,8 +67,9 @@ EXTRA_LABELS = [
 # Episode Splitting & Telegram 20MB-Safe Encoding Settings
 EPISODE_DURATION = int(os.getenv("EPISODE_DURATION", "300"))      # 300s = 5-minute episodes
 MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "14400"))  # Up to 4 hours
-TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "360k").strip()  # ~15.5MB per 5-min 480p MP4
-MAX_TG_FILE_MB = 19.0  # Strictly under Telegram Bot API 20MB getFile limit
+TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "").strip()  # Auto-calculated per episode to maximize quality under 19MB!
+MAX_TG_FILE_MB = float(os.getenv("MAX_TG_FILE_MB", "18.8"))  # Strictly under Telegram Bot API 20MB getFile limit
+ENABLE_QUALITY_FILTERS = os.getenv("ENABLE_QUALITY_FILTERS", "true").lower() == "true"
 
 # Cloudflare Worker Stream Proxy + Telegram Storage Channel
 CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
@@ -633,19 +634,37 @@ def fetch_youtube_transcript(vid, wd):
     if HAS_YT_TRANSCRIPT:
         try:
             api = YouTubeTranscriptApi()
+            preferred = ["si", "en", "en-US", "en-GB", "ko", "ja", "hi", "ta", "zh-Hans", "zh-Hant", "th", "es"]
+            fetched = None
             if hasattr(api, "fetch"):
-                fetched = api.fetch(vid, languages=["en", "en-US", "en-GB", "si", "ko", "ja", "hi"])
-                segs = [
-                    {
-                        "start": float(item.start),
-                        "end": float(item.start + item.duration),
-                        "text": str(item.text).replace("\n", " ").strip(),
-                    }
-                    for item in fetched
-                    if str(item.text).strip()
-                ]
+                try:
+                    fetched = api.fetch(vid, languages=preferred)
+                except Exception:
+                    # Fallback: pick ANY available manual or auto-generated transcript
+                    if hasattr(api, "list"):
+                        t_list = list(api.list(vid))
+                        if t_list:
+                            chosen = next((t for t in t_list if t.language_code == "si"), None)
+                            if not chosen:
+                                chosen = next((t for t in t_list if t.language_code.startswith("en")), None)
+                            if not chosen:
+                                chosen = next((t for t in t_list if not getattr(t, "is_generated", False)), t_list[0])
+                            print(f"Using fallback transcript language: {chosen.language_code}")
+                            fetched = chosen.fetch()
+                if fetched:
+                    segs = [
+                        {
+                            "start": float(item.start),
+                            "end": float(item.start + item.duration),
+                            "text": str(item.text).replace("\n", " ").strip(),
+                        }
+                        for item in fetched
+                        if str(item.text).strip()
+                    ]
+                else:
+                    segs = []
             else:
-                raw = YouTubeTranscriptApi.get_transcript(vid, languages=["en", "en-US", "en-GB", "si"])
+                raw = YouTubeTranscriptApi.get_transcript(vid, languages=preferred)
                 segs = [
                     {
                         "start": float(item["start"]),
@@ -659,7 +678,7 @@ def fetch_youtube_transcript(vid, wd):
                 print(f"Fetched {len(segs)} caption lines via youtube-transcript-api.")
                 return segs
         except Exception as e:
-            print(f"youtube-transcript-api note: {str(e)[:120]}")
+            print(f"youtube-transcript-api note: {str(e)[:160]}")
 
     if HAS_YTDLP:
         try:
@@ -749,7 +768,7 @@ def transcribe_long_audio_groq(video_path, wd):
 # ==================================================================
 # AI Engine: Gemini (Multi-Key Rotation) -> Groq Fallback
 # ==================================================================
-def gemini_generate(system_prompt, user_prompt, max_tokens=8192, temperature=0.3, timeout=75):
+def gemini_generate(system_prompt, user_prompt, max_tokens=8192, temperature=0.3, timeout=75, json_mode=False):
     global _GEMINI_KEY_IDX
     if not GEMINI_API_KEYS:
         raise Exception("GEMINI_API_KEY is not set.")
@@ -764,13 +783,16 @@ def gemini_generate(system_prompt, user_prompt, max_tokens=8192, temperature=0.3
                 f"{model}:generateContent"
             )
             headers = {"x-goog-api-key": key, "Content-Type": "application/json"}
+            gen_cfg = {
+                "maxOutputTokens": max_tokens,
+                "temperature": float(temperature),
+            }
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
             payload = {
                 "system_instruction": {"parts": [{"text": system_prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-                "generationConfig": {
-                    "maxOutputTokens": max_tokens,
-                    "temperature": float(temperature),
-                },
+                "generationConfig": gen_cfg,
             }
             try:
                 r = requests.post(endpoint, headers=headers, json=payload, timeout=timeout)
@@ -828,12 +850,12 @@ def groq_chat(system_prompt, user_prompt, max_tokens=4096):
     raise Exception(f"All Groq models failed: {last_err}")
 
 
-def ai_generate(system_prompt, user_prompt, max_tokens=8192):
+def ai_generate(system_prompt, user_prompt, max_tokens=8192, json_mode=False):
     if GEMINI_API_KEYS:
         try:
-            return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens)
+            return gemini_generate(system_prompt, user_prompt, max_tokens=max_tokens, json_mode=json_mode)
         except Exception as e:
-            print(f"Gemini warning ({str(e)[:120]}), trying Groq fallback...")
+            print(f"Gemini warning ({str(e)[:180]}), trying Groq fallback...")
     if GROQ_API_KEY:
         return groq_chat(system_prompt, user_prompt, max_tokens=min(max_tokens, 4096))
     raise Exception("Neither GEMINI_API_KEY nor GROQ_API_KEY is configured.")
@@ -842,35 +864,82 @@ def ai_generate(system_prompt, user_prompt, max_tokens=8192):
 # ==================================================================
 # 5-Minute MP4 Cutter (480p, <19MB for Telegram Bot API Streaming)
 # ==================================================================
+def _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=56, target_mb=18.2):
+    """Calculate the maximum video bitrate that fits cleanly under Telegram's 20MB limit."""
+    dur = max(float(duration_sec), 5.0)
+    total_kbps = int((target_mb * 1024 * 8) / dur)
+    v_kbps = total_kbps - audio_kbps
+    return max(260, min(1400, v_kbps))
+
+
 def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
     """
-    Cuts a 5-minute 480p MP4 clip with +faststart (instant browser playback & seeking)
-    guaranteed under 19MB so Cloudflare Worker can stream it via Telegram Bot API getFile.
+    High-Quality Cinema Encoder for Telegram Unlimited Storage (<19MB per episode):
+    - Dynamic max bitrate per episode duration (uses full ~18MB budget for max sharpness).
+    - Smart resolution: 720p HD (>=680k), 540p qHD (>=420k), or 480p (<420k).
+    - Cinema Enhancement Filters: subtle denoise + Lanczos scaling + luma sharpening + contrast/color pop.
+    - High Profile H.264 VBR with +faststart for instant seeking in Blogger HTML5 player.
     """
-    def _encode(v_bitrate):
+    audio_kbps = 56
+    if TARGET_VIDEO_BITRATE.lower().endswith("k") and TARGET_VIDEO_BITRATE[:-1].isdigit():
+        base_v_kbps = int(TARGET_VIDEO_BITRATE[:-1])
+    else:
+        base_v_kbps = _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=audio_kbps, target_mb=18.0)
+
+    def _encode(v_kbps):
+        if v_kbps >= 680:
+            height = 720
+        elif v_kbps >= 420:
+            height = 540
+        else:
+            height = 480
+
+        if ENABLE_QUALITY_FILTERS:
+            vf = (
+                f"hqdn3d=1.2:1.2:3:3,"
+                f"scale=-2:{height}:flags=lanczos,"
+                f"unsharp=5:5:0.85:5:5:0.0,"
+                f"eq=contrast=1.07:saturation=1.10:brightness=0.01"
+            )
+        else:
+            vf = f"scale=-2:{height}:flags=lanczos"
+
+        maxrate_k = int(v_kbps * 1.45)
+        bufsize_k = int(v_kbps * 2.0)
+
         run(
             [
                 "ffmpeg", "-y",
                 "-ss", f"{start_sec:.2f}",
                 "-t", f"{duration_sec:.2f}",
                 "-i", src_video,
-                "-vf", "scale=-2:480",
-                "-c:v", "libx264", "-preset", "veryfast",
-                "-b:v", v_bitrate, "-maxrate", v_bitrate, "-bufsize", "720k",
-                "-c:a", "aac", "-b:a", "64k", "-ac", "2",
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "medium",
+                "-profile:v", "high", "-level", "4.0", "-pix_fmt", "yuv420p",
+                "-b:v", f"{v_kbps}k",
+                "-maxrate", f"{maxrate_k}k",
+                "-bufsize", f"{bufsize_k}k",
+                "-g", "60",
+                "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "2", "-ar", "44100",
                 "-movflags", "+faststart",
                 out_mp4,
             ],
-            timeout=600,
+            timeout=900,
         )
+        return height
 
-    _encode(TARGET_VIDEO_BITRATE)
+    used_h = _encode(base_v_kbps)
     size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
+
+    # Safety clamp: if VBR pushed over Telegram 20MB limit, step down proportionally once
     if size_mb > MAX_TG_FILE_MB:
-        print(f"Clip is {size_mb:.1f} MB (> {MAX_TG_FILE_MB} MB), re-encoding at 280k...")
-        _encode("280k")
+        safe_v_kbps = max(240, int(base_v_kbps * (17.5 / size_mb)))
+        print(f"Clip is {size_mb:.1f} MB (> {MAX_TG_FILE_MB} MB), re-encoding at {safe_v_kbps}k...")
+        used_h = _encode(safe_v_kbps)
         size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
-    print(f"Encoded 5-min 480p clip: {os.path.basename(out_mp4)} ({size_mb:.1f} MB)")
+        base_v_kbps = safe_v_kbps
+
+    print(f"Encoded HQ {used_h}p clip ({base_v_kbps}k video + filters={ENABLE_QUALITY_FILTERS}): {os.path.basename(out_mp4)} ({size_mb:.1f} MB)")
     return out_mp4
 
 
@@ -933,19 +1002,25 @@ def split_segments_into_episodes(segments, total_duration, ep_sec=EPISODE_DURATI
     return episodes
 
 
+def _has_sinhala(text):
+    return bool(re.search(r"[\u0D80-\u0DFF]", str(text or "")))
+
+
 def translate_episode_to_sinhala(movie_title, ep_num, subtitles):
     if not subtitles:
+        print(f"WARNING: Episode {ep_num} has ZERO input subtitle lines!")
         return [], f"{movie_title} - {ep_num} වන කොටස සිංහල උපසිරැසි සමඟ."
 
     sys_prompt = (
         "You are a professional Sri Lankan Sinhala movie/drama subtitle translator. "
-        "Translate timed subtitles into natural, conversational spoken Sinhala. "
-        "Return ONLY valid raw JSON with no markdown code fences."
+        "Translate EVERY subtitle line into natural, conversational spoken Sinhala (සිංහල අකුරෙන්). "
+        "Return ONLY valid JSON with no markdown code fences."
     )
 
     translated_all = []
     recap_text = ""
-    batch_size = 45
+    batch_size = 25
+    sinhala_lines = 0
 
     for b_idx in range(0, len(subtitles), batch_size):
         batch = subtitles[b_idx : b_idx + batch_size]
@@ -959,22 +1034,37 @@ def translate_episode_to_sinhala(movie_title, ep_num, subtitles):
             f'Movie/Drama: "{movie_title}" (Episode {ep_num})\n'
             f"{recap_instr}"
             'Return ONLY valid JSON: {"recap": "...", "subtitles": [{"s": 0.0, "e": 3.2, "t": "සිංහල උපසිරැසිය"}]}\n'
-            'Keep every "s" and "e" number EXACTLY identical to input.\n\n'
+            'Translate EVERY "t" value into pure Sinhala. Keep every "s" and "e" number EXACTLY identical to input.\n\n'
             f"Input:\n{json.dumps(batch, ensure_ascii=False)}"
         )
-        try:
-            raw = ai_generate(sys_prompt, user_prompt, max_tokens=8192)
-            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.DOTALL).strip()
-            m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
-            data = json.loads(m.group(0) if m else raw)
-            if need_recap and data.get("recap"):
-                recap_text = str(data["recap"]).strip()
-            translated_all.extend(data.get("subtitles") or batch)
-        except Exception as e:
-            print(f"Episode {ep_num} batch {b_idx} translation fallback: {str(e)[:120]}")
-            translated_all.extend(batch)
-        time.sleep(0.8)
 
+        batch_out = None
+        for mode in ("ai", "groq"):
+            try:
+                if mode == "ai":
+                    raw = ai_generate(sys_prompt, user_prompt, max_tokens=8192, json_mode=True)
+                else:
+                    if not GROQ_API_KEY:
+                        continue
+                    raw = groq_chat(sys_prompt, user_prompt, max_tokens=4096)
+                raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.DOTALL).strip()
+                m = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+                data = json.loads(m.group(0) if m else raw)
+                cand = data.get("subtitles") or []
+                if cand and any(_has_sinhala(item.get("t", "")) for item in cand):
+                    if need_recap and data.get("recap"):
+                        recap_text = str(data["recap"]).strip()
+                    batch_out = cand
+                    break
+            except Exception as e:
+                print(f"Episode {ep_num} batch {b_idx} ({mode}) note: {str(e)[:140]}")
+
+        final_batch = batch_out if batch_out else batch
+        sinhala_lines += sum(1 for item in final_batch if _has_sinhala(item.get("t", "")))
+        translated_all.extend(final_batch)
+        time.sleep(0.6)
+
+    print(f"Episode {ep_num}: translated {sinhala_lines}/{len(translated_all)} subtitle lines to Sinhala.")
     if not recap_text:
         recap_text = f"{movie_title} - {ep_num} වන කොටස සිංහල උපසිරැසි සමඟ නරඹන්න."
     return translated_all, recap_text
@@ -993,7 +1083,9 @@ def build_blogger_episode_html(
     sinhala_recap,
     next_ep_url=None,
 ):
-    subs_json = json.dumps(sinhala_subs, ensure_ascii=False)
+    subs_json = json.dumps(sinhala_subs, ensure_ascii=False).replace("</", "<\\/")
+    sub_count = len(sinhala_subs)
+    sub_init_msg = f"▶ වීඩියෝව Play කරන්න — සිංහල උපසිරැසි සූදානම් ({sub_count})" if sub_count else "මෙම කොටසට උපසිරැසි හමු නොවීය"
     thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
 
     if next_ep_url:
@@ -1050,7 +1142,7 @@ def build_blogger_episode_html(
 
   <!-- Real-time Synced Sinhala Subtitle Box -->
   <div id="si-sub-box-{ep_number}" style="background:#000;color:#facc15;text-align:center;padding:14px 16px;margin-top:8px;border-radius:8px;border:1px solid rgba(250,204,21,0.25);min-height:58px;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;">
-    වීඩියෝව Play කරන්න — සිංහල උපසිරැසි මෙහි දිස්වේ
+    {sub_init_msg}
   </div>
 
   <div style="margin:18px 0;text-align:center;">{MIDDLE_AD_HTML}</div>
@@ -1073,20 +1165,24 @@ def build_blogger_episode_html(
   var video = document.getElementById("ep-video-{ep_number}");
   var subBox = document.getElementById("si-sub-box-{ep_number}");
 
+  function syncSubtitles() {{
+    if (!video || !subBox || !subs || !subs.length) return;
+    var t = video.currentTime;
+    var active = "";
+    for (var i = 0; i < subs.length; i++) {{
+      if (t >= subs[i].s && t <= (subs[i].e + 0.35)) {{
+        active = subs[i].t;
+        break;
+      }}
+    }}
+    if (active) {{
+      subBox.textContent = active;
+    }}
+  }}
   if (video && subBox) {{
-    video.addEventListener("timeupdate", function() {{
-      var t = video.currentTime;
-      var active = "";
-      for (var i = 0; i < subs.length; i++) {{
-        if (t >= subs[i].s && t <= subs[i].e) {{
-          active = subs[i].t;
-          break;
-        }}
-      }}
-      if (active) {{
-        subBox.textContent = active;
-      }}
-    }});
+    video.addEventListener("timeupdate", syncSubtitles);
+    video.addEventListener("seeked", syncSubtitles);
+    setInterval(syncSubtitles, 250);
   }}
 
   var unlockBtn = document.getElementById("unlock-btn-{ep_number}");
