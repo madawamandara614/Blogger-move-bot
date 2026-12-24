@@ -65,20 +65,28 @@ EXTRA_LABELS = [
 ]
 
 # Episode Splitting & Telegram 20MB-Safe Encoding Settings
-EPISODE_DURATION = int(os.getenv("EPISODE_DURATION", "300"))      # 300s = 5-minute episodes
-MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "14400"))  # Up to 4 hours
-TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "").strip()  # Auto-calculated per episode to maximize quality under 19MB!
-MAX_TG_FILE_MB = float(os.getenv("MAX_TG_FILE_MB", "18.8"))  # Strictly under Telegram Bot API 20MB getFile limit
+EPISODE_DURATION = int(os.getenv("EPISODE_DURATION", "300"))                # 300s = 5-minute episodes
+SINGLE_VIDEO_MAX_DURATION = int(os.getenv("SINGLE_VIDEO_MAX_DURATION", "1800"))  # < 30 min -> upload as single video
+MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "14400"))          # Up to 4 hours
+TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "").strip()        # Auto-calculated per clip under 19MB
+MAX_TG_FILE_MB = float(os.getenv("MAX_TG_FILE_MB", "18.8"))                 # Strictly under Telegram 20MB getFile limit
 ENABLE_QUALITY_FILTERS = os.getenv("ENABLE_QUALITY_FILTERS", "true").lower() == "true"
 
-# Cloudflare Worker Stream Proxy + Telegram Storage Channel
+# Cloudflare Worker Stream Proxy + Telegram Storage / Forward Input Channel
 CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_STORAGE_CHAT_ID = (
     os.getenv("TELEGRAM_STORAGE_CHAT_ID") or os.getenv("TELEGRAM_CHAT_ID") or ""
 ).strip()
+TELEGRAM_INPUT_CHANNEL_ID = (
+    os.getenv("TELEGRAM_INPUT_CHANNEL_ID") or os.getenv("TELEGRAM_CHANNEL_ID") or ""
+).strip()
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "").strip()
+
+# Optional Telethon MTProto credentials (needed only to download forwarded Telegram videos > 20MB)
+TG_API_ID = os.getenv("TG_API_ID", "").strip()
+TG_API_HASH = os.getenv("TG_API_HASH", "").strip()
 
 # Gemini & Groq AI Keys (Multi-key rotation preserved)
 GEMINI_API_KEYS = [
@@ -1088,10 +1096,23 @@ def build_blogger_episode_html(
     sinhala_subs,
     sinhala_recap,
     next_ep_url=None,
+    poster_url="",
+    is_single_video=False,
 ):
-    thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    if poster_url:
+        thumb_url = poster_url
+    elif video_id:
+        thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    else:
+        thumb_url = "https://via.placeholder.com/640x360/141720/e50914?text=WATCH+NOW"
+
     use_subs = ENABLE_SINHALA_SUBS and bool(sinhala_subs)
     subtitle_badge = " | Sinhala Subtitles" if use_subs else ""
+
+    if is_single_video:
+        meta_line = f"<strong>{movie_title}</strong> — Full Video{subtitle_badge}"
+    else:
+        meta_line = f"<strong>{movie_title}</strong> — Episode {ep_number} of {total_episodes}{subtitle_badge}"
 
     if next_ep_url:
         if DIRECT_LINK_URL and DIRECT_LINK_URL.startswith("http"):
@@ -1100,31 +1121,33 @@ def build_blogger_episode_html(
                 f'rel="noopener noreferrer" '
                 f'style="display:inline-block;cursor:pointer;padding:13px 26px;background:#e50914;'
                 f'color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;">'
-                f'🔓 Episode {ep_number + 1} Unlock කරන්න</a>'
+                f'🔓 Unlock Episode {ep_number + 1}</a>'
             )
         else:
             unlock_control_html = (
                 f'<button id="unlock-btn-{ep_number}" type="button" '
                 f'style="cursor:pointer;padding:13px 26px;background:#e50914;color:#fff;border:none;'
                 f'border-radius:8px;font-weight:bold;font-size:16px;">'
-                f'🔓 Episode {ep_number + 1} Unlock කරන්න</button>'
+                f'🔓 Unlock Episode {ep_number + 1}</button>'
             )
 
         next_section_html = f"""
   <div id="unlock-box-{ep_number}" style="text-align:center;margin:22px 0;padding:16px;background:#1c202d;border:1px solid rgba(229,9,20,0.4);border-radius:10px;">
     <p style="margin:0 0 12px 0;font-size:15px;color:#f3f4f6;font-weight:600;">
-      ඊළඟ කොටස (Episode {ep_number + 1}) බලන්න පහත බටන් එක ඔබන්න
+      Click the button below to watch Episode {ep_number + 1}
     </p>
     {unlock_control_html}
     <a id="next-link-{ep_number}" href="{next_ep_url}" style="display:none;padding:13px 26px;background:#16a34a;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;">
-      ▶ Episode {ep_number + 1} බලන්න &#8594;
+      ▶ Watch Episode {ep_number + 1} &#8594;
     </a>
   </div>
 """
+    elif is_single_video:
+        next_section_html = ""
     else:
         next_section_html = """
   <div style="text-align:center;margin:20px 0;color:#9ca3af;font-size:15px;font-weight:600;">
-    ✅ මෙය මෙම කතාවේ අවසාන කොටසයි!
+    ✅ This is the final episode of this series!
   </div>
 """
 
@@ -1132,9 +1155,9 @@ def build_blogger_episode_html(
     sub_script_js = ""
     if use_subs:
         subs_json = json.dumps(sinhala_subs, ensure_ascii=True).replace("</", "<\/")
-        sub_init_msg = f"▶ වීඩියෝව Play කරන්න — සිංහල උපසිරැසි සූදානම් ({len(sinhala_subs)})"
+        sub_init_msg = f"▶ Press Play — Subtitles Ready ({len(sinhala_subs)})"
         sub_box_html = f"""
-  <!-- Real-time Synced Sinhala Subtitle Box -->
+  <!-- Real-time Synced Subtitle Box -->
   <div id="si-sub-box-{ep_number}" style="background:#000;color:#facc15;text-align:center;padding:14px 16px;margin-top:8px;border-radius:8px;border:1px solid rgba(250,204,21,0.25);min-height:58px;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;">
     {sub_init_msg}
   </div>
@@ -1168,7 +1191,7 @@ def build_blogger_episode_html(
     recap_html = (
         f"""
   <div style="background:#1c202d;border-left:4px solid #e50914;padding:14px 18px;border-radius:8px;margin-top:16px;">
-    <h3 style="margin:0 0 8px 0;font-size:16px;color:#fff;">මෙම කොටසේ කතා සාරාංශය (Episode {ep_number} Recap)</h3>
+    <h3 style="margin:0 0 8px 0;font-size:16px;color:#fff;">Episode {ep_number} Recap</h3>
     <p style="margin:0;font-size:15px;color:#d1d5db;">{sinhala_recap}</p>
   </div>
 """
@@ -1180,7 +1203,7 @@ def build_blogger_episode_html(
         f"""
   <div style="text-align:center;margin:18px 0;">
     <a href="{COMMUNITY_JOIN_URL}" target="_blank" rel="noopener" style="display:inline-block;padding:11px 22px;background:#0088cc;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">
-      📢 අලුත් කතා දාපු ගමන් බලන්න අපේ Channel එකට Join වෙන්න
+      📢 Join Our Channel for Latest Dramas &amp; Episodes
     </a>
   </div>
 """
@@ -1189,12 +1212,12 @@ def build_blogger_episode_html(
     )
 
     return f"""
-<!-- Hidden YouTube Thumbnail so Blogger Homepage Card auto-detects featuredImage -->
-<img src="{thumb_url}" alt="{movie_title} Episode {ep_number}" style="display:none;"/>
+<!-- Hidden Thumbnail so Blogger Homepage Card auto-detects featuredImage -->
+<img src="{thumb_url}" alt="{movie_title}" style="display:none;"/>
 
 <div style="max-width:820px;margin:0 auto;line-height:1.6;">
   <p style="font-size:14px;color:#9ca3af;margin-bottom:12px;">
-    <strong>{movie_title}</strong> — {ep_number} වන කොටස (මුළු කොටස් {total_episodes}න්){subtitle_badge}
+    {meta_line}
   </p>
 
   <div style="margin:12px 0;text-align:center;">{TOP_AD_HTML}</div>
@@ -1203,7 +1226,7 @@ def build_blogger_episode_html(
   <div style="position:relative;border-radius:10px;overflow:hidden;background:#000;">
     <video id="ep-video-{ep_number}" controls="controls" playsinline="playsinline" preload="metadata" poster="{thumb_url}" style="width:100%;display:block;max-height:520px;background:#000;">
       <source src="{stream_url}" type="video/mp4"/>
-      ඔබේ browser එක වීඩියෝ සඳහා සහය නොදක්වයි.
+      Your browser does not support HTML5 video playback.
     </video>
   </div>
 
@@ -1233,7 +1256,7 @@ def build_blogger_episode_html(
       unlockBtn.style.background = "#4b5563";
       unlockBtn.style.pointerEvents = "none";
       var remaining = waitSeconds;
-      unlockBtn.textContent = "⏳ රැඳී සිටින්න... " + remaining + "s";
+      unlockBtn.textContent = "⏳ Please wait... " + remaining + "s";
 
       var timer = setInterval(function() {{
         remaining = remaining - 1;
@@ -1242,7 +1265,7 @@ def build_blogger_episode_html(
           unlockBtn.style.display = "none";
           nextLink.style.display = "inline-block";
         }} else {{
-          unlockBtn.textContent = "⏳ රැඳී සිටින්න... " + remaining + "s";
+          unlockBtn.textContent = "⏳ Please wait... " + remaining + "s";
         }}
       }}, 1000);
     }});
@@ -1305,125 +1328,408 @@ def send_telegram_notice(chat_id, text):
 
 
 # ==================================================================
-# Main Pipeline: Download -> Cut 5-Min MP4s -> Telegram Storage -> Blogger
+# Telegram Forwarded Video Helpers (Bot API <= 20MB | Telethon up to 2GB)
 # ==================================================================
-def process_to_blogger(vid):
+def _clean_tg_title(caption, file_name):
+    raw = ""
+    if caption:
+        raw = caption.strip().splitlines()[0].strip()
+    if not raw and file_name:
+        raw = os.path.splitext(file_name)[0]
+        raw = re.sub(r"[._-]+", " ", raw).strip()
+    raw = re.sub(r"\s+", " ", raw).strip()
+    return raw[:100] if raw else "New Drama Video"
+
+
+def _upload_thumb_to_telegram_storage(jpg_path):
+    """Upload a video frame thumbnail to Telegram Storage so Cloudflare Worker can serve it as poster."""
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID and os.path.exists(jpg_path)):
+        return ""
+    try:
+        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
+        with open(jpg_path, "rb") as f:
+            r = requests.post(
+                url,
+                data={"chat_id": TELEGRAM_STORAGE_CHAT_ID, "caption": "poster"},
+                files={"document": (os.path.basename(jpg_path), f, "image/jpeg")},
+                timeout=60,
+            )
+        res = r.json()
+        doc = (res.get("result") or {}).get("document") or {}
+        fid = doc.get("file_id")
+        if fid:
+            return f"{CF_WORKER_URL}/stream/{fid}.jpg"
+    except Exception as e:
+        print(f"Poster upload warning: {str(e)[:100]}")
+    return ""
+
+
+def _extract_video_poster(video_path, wd):
+    jpg_path = os.path.join(wd, "poster.jpg")
+    try:
+        dur = media_duration(video_path)
+        seek_t = min(15.0, max(1.0, dur * 0.15))
+        run(
+            [
+                "ffmpeg", "-y", "-ss", f"{seek_t:.2f}", "-i", video_path,
+                "-vframes", "1", "-vf", "scale=640:-2", "-q:v", "3", jpg_path,
+            ],
+            timeout=60,
+        )
+        if os.path.exists(jpg_path) and os.path.getsize(jpg_path) > 1000:
+            return _upload_thumb_to_telegram_storage(jpg_path)
+    except Exception as e:
+        print(f"Poster extract warning: {str(e)[:100]}")
+    return ""
+
+
+def download_telegram_video(chat_id, message_id, file_id, file_size, dest_path):
+    """
+    Downloads a forwarded Telegram video:
+    - If <= 19.5 MB: uses standard Telegram Bot API getFile (zero extra setup).
+    - If > 19.5 MB: uses Telethon MTProto bot login (supports up to 2 GB!) with TG_API_ID & TG_API_HASH.
+    """
+    max_bot_api_bytes = int(19.5 * 1024 * 1024)
+    if file_size and file_size <= max_bot_api_bytes:
+        r = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getFile",
+            params={"file_id": file_id},
+            timeout=30,
+        )
+        r.raise_for_status()
+        file_path = (r.json().get("result") or {}).get("file_path")
+        if not file_path:
+            raise Exception("Telegram getFile did not return file_path.")
+        dl_url = f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_path}"
+        with requests.get(dl_url, stream=True, timeout=300) as dr:
+            dr.raise_for_status()
+            with open(dest_path, "wb") as out_f:
+                for chunk in dr.iter_content(chunk_size=1024 * 256):
+                    if chunk:
+                        out_f.write(chunk)
+        return dest_path
+
+    # Large file (> 19.5 MB): use Telethon MTProto bot client
+    if not (TG_API_ID and TG_API_HASH):
+        raise Exception(
+            f"Forwarded video is {file_size / (1024 * 1024):.1f} MB (> 20 MB Telegram Bot API limit). "
+            "Add TG_API_ID and TG_API_HASH (from https://my.telegram.org) to GitHub Secrets to auto-download large videos up to 2 GB!"
+        )
+
+    import asyncio
+    from telethon import TelegramClient
+
+    async def _dl():
+        sess_path = os.path.join(tempfile.gettempdir(), "tg_bot_dl_session")
+        client = TelegramClient(sess_path, int(TG_API_ID), TG_API_HASH)
+        await client.start(bot_token=TELEGRAM_BOT_TOKEN)
+        try:
+            msg = await client.get_messages(int(chat_id), ids=int(message_id))
+            if not msg or not msg.media:
+                raise Exception(f"Could not fetch message {message_id} from chat {chat_id}.")
+            print(f"Downloading {file_size / (1024 * 1024):.1f} MB video via Telethon MTProto...")
+            await client.download_media(msg, file=dest_path)
+        finally:
+            await client.disconnect()
+
+    asyncio.run(_dl())
+    return dest_path
+
+
+def publish_video_file_to_blogger(
+    src_video,
+    movie_title,
+    wd,
+    video_id="",
+    poster_url="",
+    existing_tg_file_id="",
+    existing_file_size=0,
+    segments=None,
+):
+    """
+    Core publishing rule:
+    - Duration < 30 min (1800s): Upload as 1 single full video post (reuses Telegram file_id directly if <= 18.8MB!).
+    - Duration >= 30 min (1800s): Split into 5-minute (300s) episodes, encode each < 19MB, and publish as a series.
+    """
     if not CF_WORKER_URL:
         raise Exception("Missing CF_WORKER_URL secret! Deploy cloudflare_tg_stream_worker.js first.")
 
+    total_dur = media_duration(src_video)
+    if total_dur <= 0:
+        raise Exception("Video has invalid duration.")
+    if total_dur >= MAX_VIDEO_DURATION:
+        raise Exception(f"Video duration ({total_dur:.0f}s) exceeds limit ({MAX_VIDEO_DURATION}s).")
+
+    if not poster_url and not video_id:
+        poster_url = _extract_video_poster(src_video, wd)
+
+    blogger_service = get_blogger_service()
+
+    # CASE 1: Video is UNDER 30 minutes (< 1800s) -> Upload as-is (1 single video post)
+    if total_dur < SINGLE_VIDEO_MAX_DURATION:
+        print(f"Video '{movie_title}' is {total_dur/60:.1f} min (< 30 min) -> Publishing as a single full video!")
+        max_bytes = int(MAX_TG_FILE_MB * 1024 * 1024)
+
+        if existing_tg_file_id and existing_file_size and existing_file_size <= max_bytes:
+            file_id = existing_tg_file_id
+            print(f"Reusing original Telegram file_id directly ({existing_file_size/(1024*1024):.1f} MB <= {MAX_TG_FILE_MB} MB)!")
+        else:
+            single_mp4 = os.path.join(wd, "single_full.mp4")
+            cut_episode_mp4_for_telegram(src_video, 0.0, total_dur, single_mp4)
+            file_id = upload_episode_to_telegram_storage(single_mp4, caption=f"{movie_title} (Full Video)")
+            if os.path.exists(single_mp4):
+                os.remove(single_mp4)
+
+        stream_url = f"{CF_WORKER_URL}/stream/{file_id}.mp4"
+        si_subs, recap = [], ""
+        if ENABLE_SINHALA_SUBS and segments:
+            eps = split_segments_into_episodes(segments, total_dur, ep_sec=max(int(total_dur) + 10, 1800))
+            si_subs, recap = translate_episode_to_sinhala(movie_title, 1, eps[0]["subtitles"])
+
+        html_content = build_blogger_episode_html(
+            video_id=video_id,
+            stream_url=stream_url,
+            movie_title=movie_title,
+            ep_number=1,
+            total_episodes=1,
+            sinhala_subs=si_subs,
+            sinhala_recap=recap,
+            next_ep_url=None,
+            poster_url=poster_url,
+            is_single_video=True,
+        )
+        labels = [movie_title, "Movies", "Series"] + EXTRA_LABELS
+        post_url = publish_to_blogger(blogger_service, movie_title, html_content, labels)
+        print(f"Published Full Video: {post_url or '(Draft)'}")
+
+        msg = (
+            f"🎬 <b>{movie_title}</b> ({total_dur/60:.1f} min)\n\n"
+            f"✅ 30 min වලට අඩු නිසා සම්පූර්ණ වීඩියෝවම Blogger වෙත upload කළා!\n"
+            f"👉 Link: {post_url or 'Blogger Drafts'}"
+        )
+        send_telegram_notice(TELEGRAM_CHAT_ID, msg)
+        return post_url
+
+    # CASE 2: Video is 30 minutes or LONGER (>= 1800s) -> Split into 5-minute episodes
+    episodes = split_segments_into_episodes(segments or [], total_dur, ep_sec=EPISODE_DURATION)
+    total_eps = len(episodes)
+    print(f"Video '{movie_title}' is {total_dur/60:.1f} min (>= 30 min) -> Splitting into {total_eps} x 5-min episodes.")
+
+    next_ep_url = None
+    published = []
+
+    for ep in reversed(episodes):
+        ep_num = ep["number"]
+        ep_mp4 = os.path.join(wd, f"ep_{ep_num:03d}.mp4")
+
+        cut_episode_mp4_for_telegram(src_video, ep["start"], ep["duration"], ep_mp4)
+        file_id = upload_episode_to_telegram_storage(
+            ep_mp4, caption=f"{movie_title} - Episode {ep_num}/{total_eps}"
+        )
+        stream_url = f"{CF_WORKER_URL}/stream/{file_id}.mp4"
+        print(f"Uploaded Ep {ep_num}/{total_eps} -> {stream_url}")
+
+        if os.path.exists(ep_mp4):
+            os.remove(ep_mp4)
+
+        if ENABLE_SINHALA_SUBS:
+            si_subs, recap = translate_episode_to_sinhala(movie_title, ep_num, ep["subtitles"])
+            post_title = f"{movie_title} - Episode {ep_num} (Sinhala Sub)"
+            labels = [movie_title, "Sinhala Sub", "Episodes"] + EXTRA_LABELS
+        else:
+            si_subs, recap = [], ""
+            post_title = f"{movie_title} - Episode {ep_num}"
+            labels = [movie_title, "Episodes"] + EXTRA_LABELS
+
+        if ep_num == 1:
+            labels.append("Series")
+
+        html_content = build_blogger_episode_html(
+            video_id=video_id,
+            stream_url=stream_url,
+            movie_title=movie_title,
+            ep_number=ep_num,
+            total_episodes=total_eps,
+            sinhala_subs=si_subs,
+            sinhala_recap=recap,
+            next_ep_url=next_ep_url,
+            poster_url=poster_url,
+            is_single_video=False,
+        )
+
+        post_url = publish_to_blogger(blogger_service, post_title, html_content, labels)
+        print(f"Published Episode {ep_num}/{total_eps}: {post_url or '(Draft)'}")
+        next_ep_url = post_url
+        published.append((ep_num, post_url))
+        time.sleep(2.0)
+
+    published.sort(key=lambda x: x[0])
+    ep1_url = published[0][1] if published else ""
+
+    msg = (
+        f"🎬 <b>{movie_title}</b> ({total_dur/60:.1f} min)\n\n"
+        f"✅ විනාඩි 5 කොටස් {total_eps}කට කඩලා Blogger වෙත upload කළා!\n"
+        f"👉 Episode 1: {ep1_url or 'Blogger Drafts'}"
+    )
+    send_telegram_notice(TELEGRAM_CHAT_ID, msg)
+    return ep1_url
+
+
+def process_youtube_to_blogger(vid):
     with tempfile.TemporaryDirectory() as wd:
         prepare_cookies_file(wd)
         src_video = os.path.join(wd, "in.mp4")
 
-        # 1. Always download full video using your multi-fallback download engine
         orig_title = download_video(vid, src_video)
-        total_dur = media_duration(src_video)
-        if total_dur <= 0:
-            raise Exception("Downloaded video has invalid duration.")
-
-        # 2. Fetch YouTube captions / Groq Whisper ONLY if ENABLE_SINHALA_SUBS is enabled
+        segments = []
         if ENABLE_SINHALA_SUBS:
             segments = fetch_youtube_transcript(vid, wd)
             if not segments:
                 segments = transcribe_long_audio_groq(src_video, wd)
-        else:
-            print("Sinhala subtitles disabled (ENABLE_SINHALA_SUBS=false). Skipping transcript/translation.")
-            segments = []
 
         movie_title = MOVIE_TITLE or orig_title
-        episodes = split_segments_into_episodes(segments, total_dur, ep_sec=EPISODE_DURATION)
-        total_eps = len(episodes)
-        print(f"Split '{movie_title}' ({total_dur:.0f}s) into {total_eps} standalone 5-min MP4 episodes.")
-
-        blogger_service = get_blogger_service()
-        next_ep_url = None
-        published = []
-
-        # Process & publish last episode -> Episode 1 so every Next Episode link works automatically
-        for ep in reversed(episodes):
-            ep_num = ep["number"]
-            ep_mp4 = os.path.join(wd, f"ep_{ep_num:03d}.mp4")
-
-            # A. Cut & encode 5-min 480p MP4 (<19MB)
-            cut_episode_mp4_for_telegram(src_video, ep["start"], ep["duration"], ep_mp4)
-
-            # B. Upload MP4 to private Telegram Storage Channel -> get file_id
-            file_id = upload_episode_to_telegram_storage(
-                ep_mp4, caption=f"{movie_title} - Episode {ep_num}/{total_eps}"
-            )
-            stream_url = f"{CF_WORKER_URL}/stream/{file_id}.mp4"
-            print(f"Uploaded Ep {ep_num} to Telegram Storage -> {stream_url}")
-
-            # Delete local temp episode MP4 immediately to save GitHub Runner disk space
-            if os.path.exists(ep_mp4):
-                os.remove(ep_mp4)
-
-            # C. Translate episode subtitles to Sinhala ONLY if ENABLE_SINHALA_SUBS is true
-            if ENABLE_SINHALA_SUBS:
-                print(f"Translating Episode {ep_num}/{total_eps} subtitles to Sinhala...")
-                si_subs, recap = translate_episode_to_sinhala(movie_title, ep_num, ep["subtitles"])
-                post_title = f"{movie_title} - Episode {ep_num} (Sinhala Sub)"
-                labels = [movie_title, "Sinhala Sub", "Episodes"] + EXTRA_LABELS
-            else:
-                si_subs, recap = [], ""
-                post_title = f"{movie_title} - Episode {ep_num}"
-                labels = [movie_title, "Episodes"] + EXTRA_LABELS
-
-            # D. Publish Blogger post with HTML5 <video> player + Direct Link Unlock Button
-            html_content = build_blogger_episode_html(
-                video_id=vid,
-                stream_url=stream_url,
-                movie_title=movie_title,
-                ep_number=ep_num,
-                total_episodes=total_eps,
-                sinhala_subs=si_subs,
-                sinhala_recap=recap,
-                next_ep_url=next_ep_url,
-            )
-            if ep_num == 1:
-                labels.append("Series")  # Shows 1 Drama Cover Card on Homepage!
-
-            post_url = publish_to_blogger(blogger_service, post_title, html_content, labels)
-            print(f"Published Episode {ep_num}/{total_eps}: {post_url or '(Draft)'}")
-            next_ep_url = post_url
-            published.append((ep_num, post_url))
-            time.sleep(2.0)
-
-        published.sort(key=lambda x: x[0])
-        ep1_url = published[0][1] if published else ""
-
-        msg = (
-            f"🎬 <b>{movie_title}</b> (සිංහල උපසිරැසි සමඟ)\n\n"
-            f"✅ මුළු කොටස් {total_eps}ම Telegram Storage + Blogger වෙත upload කළා!\n"
-            f"👉 1 වන කොටස: {ep1_url or 'Blogger Drafts'}"
+        publish_video_file_to_blogger(
+            src_video=src_video,
+            movie_title=movie_title,
+            wd=wd,
+            video_id=vid,
+            segments=segments,
         )
-        send_telegram_notice(TELEGRAM_CHAT_ID, msg)
-        if TELEGRAM_CHANNEL_ID and ep1_url and not PUBLISH_AS_DRAFT:
-            send_telegram_notice(TELEGRAM_CHANNEL_ID, msg)
+
+
+def process_telegram_forwarded_videos(done_set):
+    """
+    Polls Telegram Bot getUpdates for videos forwarded to your Telegram Channel.
+    Saves the last processed update_id in tg_offset.txt so every forwarded video is processed once.
+    """
+    if not TELEGRAM_BOT_TOKEN:
+        print("TELEGRAM_BOT_TOKEN not set; skipping Telegram channel check.")
+        return 0
+
+    offset_file = "tg_offset.txt"
+    offset = 0
+    if os.path.exists(offset_file):
+        try:
+            offset = int(open(offset_file, encoding="utf-8").read().strip() or "0")
+        except Exception:
+            offset = 0
+
+    params = {
+        "timeout": 5,
+        "limit": 50,
+        "allowed_updates": json.dumps(["channel_post", "message"]),
+    }
+    if offset > 0:
+        params["offset"] = offset
+
+    r = requests.get(
+        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates",
+        params=params,
+        timeout=30,
+    )
+    r.raise_for_status()
+    updates = r.json().get("result") or []
+    if not updates:
+        print("No new forwarded videos found in Telegram channel.")
+        return 0
+
+    processed_count = 0
+    max_update_id = offset - 1
+
+    for upd in updates:
+        uid = int(upd.get("update_id", 0))
+        if uid > max_update_id:
+            max_update_id = uid
+
+        post = upd.get("channel_post") or upd.get("message")
+        if not post:
+            continue
+
+        chat_id = str((post.get("chat") or {}).get("id", ""))
+        # Ignore our own storage channel uploads so the bot never loops on itself!
+        if TELEGRAM_STORAGE_CHAT_ID and chat_id == str(TELEGRAM_STORAGE_CHAT_ID):
+            continue
+        # If TELEGRAM_INPUT_CHANNEL_ID is set, only accept videos from that channel
+        if TELEGRAM_INPUT_CHANNEL_ID and chat_id != str(TELEGRAM_INPUT_CHANNEL_ID):
+            continue
+
+        media = post.get("video")
+        if not media:
+            doc = post.get("document") or {}
+            mime = str(doc.get("mime_type", "")).lower()
+            if mime.startswith("video/"):
+                media = doc
+        if not media:
+            continue
+
+        file_id = media.get("file_id", "")
+        file_unique_id = media.get("file_unique_id") or file_id
+        file_size = int(media.get("file_size") or 0)
+        tg_duration = int(media.get("duration") or 0)
+        message_id = post.get("message_id")
+        done_key = f"tg:{file_unique_id}"
+
+        if done_key in done_set:
+            print(f"Skipping already uploaded Telegram video: {done_key}")
+            continue
+
+        title = _clean_tg_title(post.get("caption", ""), media.get("file_name", ""))
+        print(f"Found forwarded video: '{title}' (size={file_size/(1024*1024):.1f} MB, dur={tg_duration}s)")
+
+        try:
+            with tempfile.TemporaryDirectory() as wd:
+                src_video = os.path.join(wd, "tg_in.mp4")
+                download_telegram_video(chat_id, message_id, file_id, file_size, src_video)
+                publish_video_file_to_blogger(
+                    src_video=src_video,
+                    movie_title=title,
+                    wd=wd,
+                    video_id="",
+                    existing_tg_file_id=file_id,
+                    existing_file_size=file_size,
+                    segments=[],
+                )
+            with open("done.txt", "a", encoding="utf-8") as f:
+                f.write(done_key + "\n")
+            done_set.add(done_key)
+            processed_count += 1
+        except Exception as e:
+            err_msg = str(e)
+            print(f"Error processing forwarded video '{title}': {err_msg}")
+            send_telegram_notice(
+                TELEGRAM_CHAT_ID,
+                f"⚠️ <b>{title}</b> upload කරද්දී error එකක් ආවා:\n<code>{err_msg[:500]}</code>",
+            )
+
+    if max_update_id >= offset:
+        with open(offset_file, "w", encoding="utf-8") as f:
+            f.write(str(max_update_id + 1))
+
+    return processed_count
 
 
 def main():
-    url_input = CUSTOM_VIDEO_URL or (sys.argv[1] if len(sys.argv) > 1 else "")
-    vid = extract_video_id(url_input)
-    if not vid:
-        raise SystemExit(
-            "Provide a YouTube URL via CUSTOM_VIDEO_URL env var or CLI arg: "
-            "python blogger_episode_bot.py https://youtu.be/VIDEO_ID"
-        )
-
     if not os.path.exists("done.txt"):
         open("done.txt", "w", encoding="utf-8").close()
     with open("done.txt", encoding="utf-8") as f:
         done = set(line.strip() for line in f if line.strip())
 
-    if vid in done and os.getenv("FORCE_RUN", "false").lower() != "true":
-        print(f"{vid} is already in done.txt (set FORCE_RUN=true to re-run).")
-        return
-
-    process_to_blogger(vid)
-    with open("done.txt", "a", encoding="utf-8") as f:
-        f.write(vid + "\n")
-    print(f"{vid} සාර්ථකව Blogger වෙත upload කර අවසන් කළා!")
+    url_input = CUSTOM_VIDEO_URL or (sys.argv[1] if len(sys.argv) > 1 else "")
+    if url_input:
+        vid = extract_video_id(url_input)
+        if not vid:
+            raise SystemExit(f"Invalid YouTube URL: {url_input}")
+        if vid in done and os.getenv("FORCE_RUN", "false").lower() != "true":
+            print(f"{vid} is already in done.txt (set FORCE_RUN=true to re-run).")
+            return
+        process_youtube_to_blogger(vid)
+        with open("done.txt", "a", encoding="utf-8") as f:
+            f.write(vid + "\n")
+        print(f"{vid} published to Blogger successfully!")
+    else:
+        # No YouTube URL passed -> Check Telegram Channel for forwarded videos!
+        count = process_telegram_forwarded_videos(done)
+        print(f"Telegram channel check complete. Uploaded {count} video(s).")
 
 
 if __name__ == "__main__":
