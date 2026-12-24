@@ -1,14 +1,6 @@
 /**
- * Cloudflare Worker: Unlimited Telegram Video Stream Proxy for Blogger HTML5 <video>
- *
- * Setup (2 minutes, 100% Free):
- * 1. Go to Cloudflare Dashboard -> Workers & Pages -> Create Worker.
- * 2. Paste this code and click "Deploy".
- * 3. Go to Worker Settings -> Variables and Secrets -> Add Secret:
- *      Name:  TELEGRAM_BOT_TOKEN
- *      Value: <Your Telegram Bot Token>
- * 4. Copy your Worker URL (e.g. https://movie-stream.yourname.workers.dev)
- *    and save it in GitHub Secrets as CF_WORKER_URL!
+ * Cloudflare Worker: Unlimited Telegram Video & Poster Stream Proxy for Blogger
+ * Supports both MP4 videos (with HTTP Range seeking) and JPG/PNG/WEBP poster thumbnails.
  */
 
 export default {
@@ -24,12 +16,22 @@ export default {
     }
 
     const url = new URL(request.url);
-    const match = url.pathname.match(/^\/stream\/([A-Za-z0-9_-]+)(?:\.mp4)?$/);
+    const match = url.pathname.match(/^\/stream\/([A-Za-z0-9_-]+)(?:\.(mp4|jpg|jpeg|png|webp))?$/i);
     if (!match) {
-      return new Response("CineSL Telegram Video Stream Worker is running.", { status: 200 });
+      return new Response("CineHub Telegram Video & Image Stream Worker is running.", { status: 200 });
     }
 
     const fileId = match[1];
+    const ext = (match[2] || "mp4").toLowerCase();
+    const contentTypeMap = {
+      mp4: "video/mp4",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      png: "image/png",
+      webp: "image/webp",
+    };
+    const contentType = contentTypeMap[ext] || "video/mp4";
+
     const botToken = env.TELEGRAM_BOT_TOKEN;
     if (!botToken) {
       return new Response("Missing TELEGRAM_BOT_TOKEN secret in Worker settings.", { status: 500 });
@@ -64,20 +66,20 @@ export default {
       );
     }
 
-    // 2. Stream MP4 directly from Telegram with HTTP Range support (for seeking/scrubbing)
+    // 2. Stream MP4 / Poster directly from Telegram with HTTP Range support
     const tgFileUrl = `https://api.telegram.org/file/bot${botToken}/${filePath}`;
     const rangeHeader = request.headers.get("Range");
     const fetchHeaders = {};
-    if (rangeHeader) {
+    if (rangeHeader && ext === "mp4") {
       fetchHeaders["Range"] = rangeHeader;
     }
 
     const upstream = await fetch(tgFileUrl, { headers: fetchHeaders });
     const respHeaders = new Headers(upstream.headers);
-    respHeaders.set("Content-Type", "video/mp4");
+    respHeaders.set("Content-Type", contentType);
     respHeaders.set("Accept-Ranges", "bytes");
     respHeaders.set("Access-Control-Allow-Origin", "*");
-    respHeaders.set("Cache-Control", "public, max-age=3600");
+    respHeaders.set("Cache-Control", ext === "mp4" ? "public, max-age=3600" : "public, max-age=86400");
     respHeaders.delete("Content-Disposition");
 
     return new Response(upstream.body, {
