@@ -1,19 +1,23 @@
 name: Blogger Auto-Episode Publisher
 
 on:
+  schedule:
+    # Auto-checks your Telegram channel every 30 minutes for forwarded videos
+    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       video_url:
-        description: "YouTube Video URL (e.g. https://youtu.be/VIDEO_ID)"
-        required: true
+        description: "YouTube Video URL (leave BLANK to check Telegram Channel forwarded videos)"
+        required: false
+        default: ""
         type: string
       movie_title:
-        description: "Drama / Movie Title (Sinhala or English — leave blank to auto-detect)"
+        description: "Drama / Movie Title (leave blank to auto-detect)"
         required: false
         default: ""
         type: string
       extra_labels:
-        description: "Extra Category Labels (comma-separated, e.g. K-Drama or Anime or Horror)"
+        description: "Extra Category Labels (comma-separated, e.g. K-Drama, Anime, Horror)"
         required: false
         default: ""
         type: string
@@ -67,11 +71,16 @@ jobs:
           PUBLISH_AS_DRAFT: ${{ github.event.inputs.publish_as_draft }}
           FORCE_RUN: ${{ github.event.inputs.force_run }}
           EPISODE_DURATION: "300"
+          SINGLE_VIDEO_MAX_DURATION: "1800"
+          ENABLE_SINHALA_SUBS: "false"
           CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_STORAGE_CHAT_ID: ${{ secrets.TELEGRAM_STORAGE_CHAT_ID }}
+          TELEGRAM_INPUT_CHANNEL_ID: ${{ secrets.TELEGRAM_INPUT_CHANNEL_ID }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -88,10 +97,10 @@ jobs:
           COMMUNITY_JOIN_URL: ${{ secrets.COMMUNITY_JOIN_URL }}
         run: python blogger_episode_bot.py
 
-      - name: Commit done.txt state
+      - name: Commit bot state (done.txt & tg_offset.txt)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add done.txt || true
-          git diff --cached --quiet || git commit -m "chore: mark video published to Blogger"
+          git add done.txt tg_offset.txt || true
+          git diff --cached --quiet || git commit -m "chore: update published videos state"
           git push || true
