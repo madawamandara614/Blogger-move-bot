@@ -9,12 +9,12 @@
   <b:include data='blog' name='all-head-content'/>
   <link href='https://fonts.googleapis.com' rel='preconnect'/>
   <link crossorigin='anonymous' href='https://fonts.gstatic.com' rel='preconnect'/>
-  <link href='https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&amp;family=Noto+Sans+Sinhala:wght@400;600;700;800&amp;display=swap' rel='stylesheet'/>
+  <link href='https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&amp;display=swap' rel='stylesheet'/>
 
   <b:skin><![CDATA[
 /* =========================================================
-   CineSL v3 Dark Streaming Theme for Blogger
-   Drama Cover Showcase | 1-150 Auto-Sorted Episode Grid | Adsterra & Monetag Ready
+   CineHub v6 English Dark Streaming Theme for Blogger
+   Auto Next-Episode Smartlink Unlock | 1-150 Episode Grid | Ads Ready
    ========================================================= */
 :root {
   --bg: #0b0c10;
@@ -25,33 +25,24 @@
   --muted: #9ca3af;
   --accent: #e50914;
   --accent-hover: #ff1f2b;
+  --green: #16a34a;
+  --green-hover: #22c55e;
   --gold: #facc15;
   --radius: 12px;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
+* { box-sizing: border-box; margin: 0; padding: 0; }
 
 body {
   background-color: var(--bg);
   color: var(--text);
-  font-family: 'Noto Sans Sinhala', 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
 
-a {
-  color: inherit;
-  text-decoration: none;
-}
-
-img {
-  max-width: 100%;
-  display: block;
-}
+a { color: inherit; text-decoration: none; }
+img { max-width: 100%; display: block; }
 
 .container {
   max-width: 1180px;
@@ -131,9 +122,7 @@ img {
   font-family: inherit;
 }
 
-.nav-search button:hover {
-  background: var(--accent-hover);
-}
+.nav-search button:hover { background: var(--accent-hover); }
 
 /* Category Pills Bar */
 .cat-bar {
@@ -176,9 +165,7 @@ img {
   overflow: hidden;
 }
 
-.ad-container .widget {
-  margin: 0 auto;
-}
+.ad-container .widget { margin: 0 auto; }
 
 /* Homepage Section Heading */
 .section-head {
@@ -210,16 +197,11 @@ img {
 }
 
 @media (max-width: 980px) {
-  .posts-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+  .posts-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 640px) {
-  .posts-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
+  .posts-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 }
 
 .movie-card {
@@ -252,9 +234,7 @@ img {
   transition: transform 0.3s ease;
 }
 
-.movie-card:hover .card-thumb img {
-  transform: scale(1.06);
-}
+.movie-card:hover .card-thumb img { transform: scale(1.06); }
 
 .play-badge {
   position: absolute;
@@ -330,9 +310,7 @@ img {
 }
 
 @media (max-width: 640px) {
-  .watch-card {
-    padding: 14px;
-  }
+  .watch-card { padding: 14px; }
 }
 
 .watch-title {
@@ -368,6 +346,62 @@ img {
 .post-content video {
   max-width: 100%;
   border-radius: 10px;
+}
+
+/* Next Episode Unlock Box (Smartlink Ad) */
+.next-ep-unlock-box {
+  margin-top: 20px;
+  background: linear-gradient(145deg, #181c28, #12151e);
+  border: 1px solid rgba(229, 9, 20, 0.35);
+  border-radius: 14px;
+  padding: 22px 18px;
+  text-align: center;
+}
+
+.next-ep-unlock-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f3f4f6;
+  margin-bottom: 14px;
+}
+
+.next-ep-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 240px;
+  padding: 13px 26px;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #fff;
+  background: var(--accent);
+  box-shadow: 0 6px 18px rgba(229, 9, 20, 0.4);
+  transition: transform 0.15s ease, background 0.15s ease;
+  cursor: pointer;
+}
+
+.next-ep-btn:hover {
+  background: var(--accent-hover);
+  transform: translateY(-2px);
+}
+
+.next-ep-btn.ready-btn {
+  background: var(--green);
+  box-shadow: 0 6px 18px rgba(22, 163, 74, 0.4);
+}
+
+.next-ep-btn.ready-btn:hover {
+  background: var(--green-hover);
+}
+
+.next-ep-timer {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gold);
+  display: none;
 }
 
 /* Compact Numbered Episodes Drawer (Handles 50-150 Episodes Cleanly) */
@@ -418,9 +452,7 @@ img {
   font-family: inherit;
 }
 
-.ep-filter-input:focus {
-  border-color: var(--accent);
-}
+.ep-filter-input:focus { border-color: var(--accent); }
 
 .episodes-grid {
   display: grid;
@@ -490,7 +522,12 @@ img {
   font-size: 13px;
   color: var(--muted);
 }
-]]></b:skin>
+  ]]></b:skin>
+
+  <!-- Popunder Ad (Active on Episode Watch pages only so Homepage stays clean) -->
+  <b:if cond='data:view.isSingleItem'>
+    <script data-cfasync='false' src='https://aarems.org/1/8c762569e76cc5303a644e3c98337f1a'/>
+  </b:if>
 </head>
 
 <body>
@@ -513,8 +550,8 @@ img {
       </b:section>
 
       <form action='/search' class='nav-search' method='get'>
-        <input name='q' placeholder='චිත්‍රපට හෝ නාට්‍ය සොයන්න...' type='text'/>
-        <button type='submit'>සොයන්න</button>
+        <input name='q' placeholder='Search movies or dramas...' type='text'/>
+        <button type='submit'>Search</button>
       </form>
     </div>
   </header>
@@ -522,12 +559,12 @@ img {
   <!-- Quick Category Bar -->
   <nav class='cat-bar'>
     <div class='container cat-bar-inner'>
-      <a class='cat-pill' expr:href='data:blog.homepageUrl'>🏠 මුල් පිටුව</a>
-      <a class='cat-pill' href='/search/label/Series'>🎬 සියලුම නාට්‍ය</a>
-      <a class='cat-pill' href='/search/label/Sinhala%20Sub'>📝 Sinhala Sub</a>
+      <a class='cat-pill' expr:href='data:blog.homepageUrl'>🏠 Home</a>
+      <a class='cat-pill' href='/search/label/Series'>🎬 All Dramas</a>
+      <a class='cat-pill' href='/search/label/Episodes'>🔥 Latest Episodes</a>
       <a class='cat-pill' href='/search/label/K-Drama'>🇰🇷 K-Drama</a>
       <a class='cat-pill' href='/search/label/Anime'>⚔️ Anime</a>
-      <a class='cat-pill' href='/search/label/Horror'>👻 හොල්මන් කතා</a>
+      <a class='cat-pill' href='/search/label/Horror'>👻 Horror</a>
     </div>
   </nav>
 
@@ -536,7 +573,7 @@ img {
     <b:section id='top-ad-slot' showaddelement='yes'>
       <b:widget id='HTML1' locked='false' title='Top Banner Ad (Adsterra / Monetag)' type='HTML' version='2' visible='true'>
         <b:widget-settings>
-          <b:widget-setting name='content'><![CDATA[<!-- Blogger Layout -> Top Banner Ad තුළට ඔයාගේ Adsterra / Monetag Banner Code එක දාන්න -->]]></b:widget-setting>
+          <b:widget-setting name='content'><![CDATA[<!-- Paste your Adsterra / Monetag Top Banner Ad code here via Blogger -> Layout -> Top Banner Ad -->]]></b:widget-setting>
         </b:widget-settings>
         <b:includable id='main'>
           <data:content/>
@@ -551,8 +588,8 @@ img {
     <b:if cond='data:view.isHomepage'>
       <section id='dramas-showcase' style='display:none;margin-bottom:28px;'>
         <div class='section-head'>
-          <h2>🎬 සියලුම නාට්‍ය සහ චිත්‍රපට (All Dramas)</h2>
-          <a class='section-link' href='/search/label/Series'>සියල්ල බලන්න &#8594;</a>
+          <h2>🎬 All Dramas &amp; Movies</h2>
+          <a class='section-link' href='/search/label/Series'>View All &#8594;</a>
         </div>
         <div class='posts-grid' id='dramas-grid'/>
       </section>
@@ -566,11 +603,11 @@ img {
             <div class='section-head'>
               <h2>
                 <b:if cond='data:view.isLabelSearch'>
-                  <data:view.search.label/> - සියලුම කොටස්
+                  <data:view.search.label/> - All Episodes
                 <b:elseif cond='data:view.isSearch'/>
-                  සෙවුම් ප්‍රතිඵල: <data:view.search.query/>
+                  Search Results: <data:view.search.query/>
                 <b:else/>
-                  අලුත්ම කොටස් (Latest Episodes)
+                  Latest Episodes
                 </b:if>
               </h2>
             </div>
@@ -582,9 +619,9 @@ img {
                     <b:if cond='data:post.featuredImage'>
                       <img expr:alt='data:post.title' expr:src='resizeImage(data:post.featuredImage, 480, "16:9")' loading='lazy'/>
                     <b:else/>
-                      <img expr:alt='data:post.title' loading='lazy' src='https://via.placeholder.com/480x270/141720/e50914?text=Sinhala+Sub'/>
+                      <img expr:alt='data:post.title' loading='lazy' src='https://via.placeholder.com/480x270/141720/e50914?text=WATCH+NOW'/>
                     </b:if>
-                    <span class='ep-tag'>SINHALA SUB</span>
+                    <span class='ep-tag'>HD STREAM</span>
                     <div class='play-badge'>
                       <span class='play-circle'>&#9654;</span>
                     </div>
@@ -599,10 +636,10 @@ img {
 
             <div class='pager-bar'>
               <b:if cond='data:newerPageUrl'>
-                <a class='pager-btn' expr:href='data:newerPageUrl'>&#8592; පෙර පිටුව</a>
+                <a class='pager-btn' expr:href='data:newerPageUrl'>&#8592; Previous</a>
               </b:if>
               <b:if cond='data:olderPageUrl'>
-                <a class='pager-btn' expr:href='data:olderPageUrl'>ඊළඟ පිටුව &#8594;</a>
+                <a class='pager-btn' expr:href='data:olderPageUrl'>Next &#8594;</a>
               </b:if>
             </div>
           </b:if>
@@ -610,10 +647,9 @@ img {
           <!-- SINGLE EPISODE / MOVIE WATCH VIEW -->
           <b:if cond='data:view.isSingleItem'>
             <b:loop values='data:posts' var='post'>
-              <div class='watch-wrapper'>
+              <div class='watch-wrapper' expr:data-newer-url='data:newerPageUrl' expr:data-older-url='data:olderPageUrl' id='watch-wrapper-meta'>
                 <article class='watch-card'>
                   <h1 class='watch-title'><data:post.title/></h1>
-
                   <b:if cond='data:post.labels'>
                     <div class='watch-labels' id='post-labels-data'>
                       <b:loop values='data:post.labels' var='label'>
@@ -623,17 +659,28 @@ img {
                       </b:loop>
                     </div>
                   </b:if>
-
-                  <div class='post-content'>
+                  <div class='post-content' id='post-body-content'>
                     <data:post.body/>
                   </div>
                 </article>
 
+                <!-- AUTO NEXT-EPISODE SMARTLINK UNLOCK BOX -->
+                <section class='next-ep-unlock-box' id='theme-next-ep-box' style='display:none;'>
+                  <div class='next-ep-unlock-title' id='theme-next-ep-label'>Click below to unlock the Next Episode</div>
+                  <a class='next-ep-btn' href='https://directyp.org/4/d9543b28b50156b6ae28a68e81bcdd85' id='theme-unlock-btn' rel='noopener noreferrer' target='_blank'>
+                    &#128275; Unlock Next Episode
+                  </a>
+                  <a class='next-ep-btn ready-btn' href='#' id='theme-go-next-btn' style='display:none;'>
+                    &#9654; Watch Next Episode &#8594;
+                  </a>
+                  <div class='next-ep-timer' id='theme-unlock-timer'/>
+                </section>
+
                 <!-- COMPACT 1-150 AUTO-SORTED EPISODES GRID -->
                 <section class='series-box' id='series-episodes-box' style='display:none;'>
                   <div class='series-header'>
-                    <h3>📺 සියලුම කොටස් <span class='ep-count-badge' id='ep-total-count'/></h3>
-                    <input class='ep-filter-input' id='ep-filter-input' placeholder='කොටසේ අංකය සොයන්න...' style='display:none;' type='number'/>
+                    <h3>📺 All Episodes <span class='ep-count-badge' id='ep-total-count'/></h3>
+                    <input class='ep-filter-input' id='ep-filter-input' placeholder='Find episode #' style='display:none;' type='number'/>
                   </div>
                   <div class='episodes-grid' id='episodes-grid'/>
                 </section>
@@ -713,7 +760,7 @@ img {
     <b:section id='middle-ad-slot' showaddelement='yes'>
       <b:widget id='HTML2' locked='false' title='Native Banner Ad (Adsterra / Monetag)' type='HTML' version='2' visible='true'>
         <b:widget-settings>
-          <b:widget-setting name='content'><![CDATA[<!-- Blogger Layout -> Native Banner Ad තුළට ඔයාගේ Adsterra Native Banner Code එක දාන්න -->]]></b:widget-setting>
+          <b:widget-setting name='content'><![CDATA[<script async="async" fetchpriority="high" data-cfasync="false" src="https://bancadeltempoidea.org/21/5e19500182a1bdd6e49ab6f649092fdf"></script><div id="container-5e19500182a1bdd6e49ab6f649092fdf"></div>]]></b:widget-setting>
         </b:widget-settings>
         <b:includable id='main'>
           <data:content/>
@@ -727,7 +774,7 @@ img {
     <b:section id='bottom-ad-slot' showaddelement='yes'>
       <b:widget id='HTML3' locked='false' title='Bottom Banner Ad' type='HTML' version='2' visible='true'>
         <b:widget-settings>
-          <b:widget-setting name='content'><![CDATA[<!-- Blogger Layout -> Bottom Banner Ad තුළට ඔයාගේ Bottom Banner Code එක දාන්න -->]]></b:widget-setting>
+          <b:widget-setting name='content'><![CDATA[<!-- Paste your Bottom Banner Ad code here via Blogger -> Layout -> Bottom Banner Ad -->]]></b:widget-setting>
         </b:widget-settings>
         <b:includable id='main'>
           <data:content/>
@@ -739,7 +786,7 @@ img {
   <!-- Footer -->
   <footer class='site-footer'>
     <div class='container'>
-      <p>&#169; <span id='yr'/> <data:blog.title/> — සිංහල උපසිරැසි සහ කතා සාරාංශ</p>
+      <p>&#169; <span id='yr'/> <data:blog.title/> — Watch Dramas &amp; Movies Online</p>
     </div>
   </footer>
 
@@ -747,7 +794,7 @@ img {
   <b:section id='global-ad-scripts' showaddelement='yes'>
     <b:widget id='HTML4' locked='false' title='Social Bar &amp; Popunder Scripts' type='HTML' version='2' visible='true'>
       <b:widget-settings>
-        <b:widget-setting name='content'><![CDATA[<!-- Blogger Layout -> Social Bar & Popunder Scripts තුළට Adsterra Social Bar / Monetag In-Page Push code එක දාන්න -->]]></b:widget-setting>
+        <b:widget-setting name='content'><![CDATA[<script data-cfasync="false" src="https://bancadeltempoidea.org/14/23f45db1e63f23fa5f310e716c46c590"></script>]]></b:widget-setting>
       </b:widget-settings>
       <b:includable id='main'>
         <data:content/>
@@ -755,126 +802,191 @@ img {
     </b:widget>
   </b:section>
 
-  <!-- Homepage Drama Showcase + Numerically Sorted 1-150 Episode Grid Script -->
+  <!-- Homepage Drama Showcase + Auto Next-Episode Smartlink Unlock + 1-150 Episode Grid Script -->
   <script type='text/javascript'>
-  //<![CDATA[
-  (function() {
-    var yrEl = document.getElementById("yr");
-    if (yrEl) yrEl.textContent = new Date().getFullYear();
+//<![CDATA[
+(function() {
+  var yrEl = document.getElementById("yr");
+  if (yrEl) yrEl.textContent = new Date().getFullYear();
 
-    // 1. Homepage "All Dramas" Showcase (1 Card per Drama via 'Series' label)
-    var showcase = document.getElementById("dramas-showcase");
-    var dramasGrid = document.getElementById("dramas-grid");
-    if (showcase && dramasGrid) {
-      fetch("/feeds/posts/summary/-/Series?alt=json&max-results=12")
-        .then(function(r) { return r.json(); })
-        .then(function(data) {
-          var entries = (data.feed && data.feed.entry) ? data.feed.entry : [];
-          if (!entries.length) return;
-          entries.forEach(function(entry) {
-            var title = (entry.title && entry.title.$t) ? entry.title.$t : "Drama";
-            var cleanTitle = title.replace(/\s*-\s*Episode\s*\d+.*$/i, "").trim();
-            var href = "";
-            for (var j = 0; j < entry.link.length; j++) {
-              if (entry.link[j].rel === "alternate") { href = entry.link[j].href; break; }
-            }
-            var thumb = (entry.media$thumbnail && entry.media$thumbnail.url)
-              ? entry.media$thumbnail.url.replace(/\/s\d+(-c)?\//, "/w480-h270-c/")
-              : "https://via.placeholder.com/480x270/141720/e50914?text=DRAMA";
-            var card = document.createElement("a");
-            card.className = "movie-card";
-            card.href = href;
-            card.innerHTML =
-              '<div class="card-thumb">' +
-                '<img src="' + thumb + '" alt="" loading="lazy"/>' +
-                '<span class="ep-tag">FULL SERIES</span>' +
-                '<div class="play-badge"><span class="play-circle">&#9654;</span></div>' +
-              '</div>' +
-              '<div class="card-body">' +
-                '<h3 class="card-title"></h3>' +
-                '<div class="card-meta">Episode 1 සිට බලන්න</div>' +
-              '</div>';
-            card.querySelector(".card-title").textContent = cleanTitle;
-            dramasGrid.appendChild(card);
-          });
-          showcase.style.display = "block";
-        })
-        .catch(function() {});
-    }
-
-    // 2. Single Episode Watch Page: Auto-Sorted 1-150 Episode Number Grid
-    var labelsWrap = document.getElementById("post-labels-data");
-    var seriesBox = document.getElementById("series-episodes-box");
-    var epGrid = document.getElementById("episodes-grid");
-    var countBadge = document.getElementById("ep-total-count");
-    var filterInput = document.getElementById("ep-filter-input");
-    if (!labelsWrap || !seriesBox || !epGrid) return;
-
-    var genericLabels = ["Series", "Sinhala Sub", "Sinhala Subtitles", "Episodes", "K-Drama", "Anime", "Horror"];
-    var labelEls = labelsWrap.querySelectorAll("a[data-label]");
-    var movieLabel = "";
-
-    for (var i = 0; i < labelEls.length; i++) {
-      var lbl = labelEls[i].getAttribute("data-label");
-      if (genericLabels.indexOf(lbl) === -1) {
-        movieLabel = lbl;
-        break;
-      }
-    }
-    if (!movieLabel) return;
-
-    var feedUrl = "/feeds/posts/summary/-/" + encodeURIComponent(movieLabel) + "?alt=json&max-results=150";
-    fetch(feedUrl)
-      .then(function(res) { return res.json(); })
+  // 1. Homepage "All Dramas" Showcase (1 Card per Drama via 'Series' label)
+  var showcase = document.getElementById("dramas-showcase");
+  var dramasGrid = document.getElementById("dramas-grid");
+  if (showcase && dramasGrid) {
+    fetch("/feeds/posts/summary/-/Series?alt=json&max-results=12")
+      .then(function(r) { return r.json(); })
       .then(function(data) {
         var entries = (data.feed && data.feed.entry) ? data.feed.entry : [];
-        if (entries.length < 2) return;
-
-        var parsed = entries.map(function(entry, idx) {
-          var title = (entry.title && entry.title.$t) ? entry.title.$t : "";
+        if (!entries.length) return;
+        entries.forEach(function(entry) {
+          var title = (entry.title && entry.title.$t) ? entry.title.$t : "Drama";
+          var cleanTitle = title.replace(/\s*-\s*Episode\s*\d+.*$/i, "").trim();
           var href = "";
           for (var j = 0; j < entry.link.length; j++) {
-            if (entry.link[j].rel === "alternate") { href = entry.link[j].href; break; }
+            if (entry.link[j].rel === "alternate") {
+              href = entry.link[j].href;
+              break;
+            }
           }
-          var m = title.match(/(?:Episode|Ep\.?|කොටස)\s*(\d+)/i);
-          var epNum = m ? parseInt(m[1], 10) : (idx + 1);
-          return { epNum: epNum, title: title, href: href };
-        }).filter(function(item) { return !!item.href; });
+          var thumb = (entry.media$thumbnail && entry.media$thumbnail.url)
+            ? entry.media$thumbnail.url.replace(/\/s\d+(-c)?\//, "/w480-h270-c/")
+            : "https://via.placeholder.com/480x270/141720/e50914?text=DRAMA";
 
-        // Sort strictly in numerical order: 1, 2, 3 ... 50+
-        parsed.sort(function(a, b) { return a.epNum - b.epNum; });
-
-        var currentPath = window.location.pathname;
-        var buttons = [];
-
-        parsed.forEach(function(item) {
-          var a = document.createElement("a");
-          var isActive = item.href.indexOf(currentPath) !== -1;
-          a.className = "ep-num-btn" + (isActive ? " active-ep" : "");
-          a.href = item.href;
-          a.textContent = item.epNum;
-          a.title = item.title;
-          a.setAttribute("data-ep", String(item.epNum));
-          epGrid.appendChild(a);
-          buttons.push(a);
+          var card = document.createElement("a");
+          card.className = "movie-card";
+          card.href = href;
+          card.innerHTML =
+            '<div class="card-thumb">' +
+              '<img src="' + thumb + '" alt="" loading="lazy"/>' +
+              '<span class="ep-tag">FULL SERIES</span>' +
+              '<div class="play-badge"><span class="play-circle">&#9654;</span></div>' +
+            '</div>' +
+            '<div class="card-body">' +
+              '<h3 class="card-title"></h3>' +
+              '<div class="card-meta">Watch from Episode 1</div>' +
+            '</div>';
+          card.querySelector(".card-title").textContent = cleanTitle;
+          dramasGrid.appendChild(card);
         });
-
-        if (countBadge) countBadge.textContent = "කොටස් " + parsed.length;
-        if (filterInput && parsed.length >= 15) {
-          filterInput.style.display = "inline-block";
-          filterInput.addEventListener("input", function() {
-            var q = filterInput.value.trim();
-            buttons.forEach(function(btn) {
-              btn.style.display = (!q || btn.getAttribute("data-ep").indexOf(q) !== -1) ? "flex" : "none";
-            });
-          });
-        }
-
-        seriesBox.style.display = "block";
+        showcase.style.display = "block";
       })
       .catch(function() {});
-  })();
-  //]]>
+  }
+
+  // Helper: Show the Next Episode Smartlink Unlock Box (if post body doesn't already have one)
+  function setupNextEpisodeUnlock(nextUrl, nextTitle) {
+    var postBody = document.getElementById("post-body-content");
+    if (postBody && (postBody.innerHTML.indexOf("directyp.org") !== -1 || postBody.innerHTML.indexOf("Unlock") !== -1)) {
+      return; // Post body already has an unlock button
+    }
+    var box = document.getElementById("theme-next-ep-box");
+    var unlockBtn = document.getElementById("theme-unlock-btn");
+    var goNextBtn = document.getElementById("theme-go-next-btn");
+    var timerEl = document.getElementById("theme-unlock-timer");
+    var labelEl = document.getElementById("theme-next-ep-label");
+    if (!box || !unlockBtn || !goNextBtn || !nextUrl) return;
+
+    goNextBtn.href = nextUrl;
+    if (nextTitle) {
+      labelEl.textContent = "Next: " + nextTitle;
+    }
+    box.style.display = "block";
+
+    var started = false;
+    unlockBtn.addEventListener("click", function() {
+      if (started) return;
+      started = true;
+      var sec = 5;
+      timerEl.style.display = "block";
+      timerEl.textContent = "Unlocking next episode in " + sec + "s...";
+      var iv = setInterval(function() {
+        sec--;
+        if (sec > 0) {
+          timerEl.textContent = "Unlocking next episode in " + sec + "s...";
+        } else {
+          clearInterval(iv);
+          unlockBtn.style.display = "none";
+          timerEl.style.display = "none";
+          goNextBtn.style.display = "inline-flex";
+        }
+      }, 1000);
+    });
+  }
+
+  // 2. Single Episode Watch Page: Auto-Sorted 1-150 Episode Number Grid + Auto Next Episode
+  var labelsWrap = document.getElementById("post-labels-data");
+  var seriesBox = document.getElementById("series-episodes-box");
+  var epGrid = document.getElementById("episodes-grid");
+  var countBadge = document.getElementById("ep-total-count");
+  var filterInput = document.getElementById("ep-filter-input");
+  var wrapperMeta = document.getElementById("watch-wrapper-meta");
+  if (!wrapperMeta) return;
+
+  var fallbackNextUrl = wrapperMeta.getAttribute("data-newer-url") || wrapperMeta.getAttribute("data-older-url") || "";
+  var genericLabels = ["Series", "Movies", "Sinhala Sub", "Sinhala Subtitles", "Episodes", "K-Drama", "Anime", "Horror"];
+  var labelEls = labelsWrap ? labelsWrap.querySelectorAll("a[data-label]") : [];
+  var movieLabel = "";
+  for (var i = 0; i < labelEls.length; i++) {
+    var lbl = labelEls[i].getAttribute("data-label");
+    if (genericLabels.indexOf(lbl) === -1) {
+      movieLabel = lbl;
+      break;
+    }
+  }
+
+  if (!movieLabel) {
+    if (fallbackNextUrl) setupNextEpisodeUnlock(fallbackNextUrl, "Next Episode");
+    return;
+  }
+
+  var feedUrl = "/feeds/posts/summary/-/" + encodeURIComponent(movieLabel) + "?alt=json&max-results=150";
+  fetch(feedUrl)
+    .then(function(res) { return res.json(); })
+    .then(function(data) {
+      var entries = (data.feed && data.feed.entry) ? data.feed.entry : [];
+      if (entries.length < 2) {
+        if (fallbackNextUrl) setupNextEpisodeUnlock(fallbackNextUrl, "Next Episode");
+        return;
+      }
+
+      var parsed = entries.map(function(entry, idx) {
+        var title = (entry.title && entry.title.$t) ? entry.title.$t : "";
+        var href = "";
+        for (var j = 0; j < entry.link.length; j++) {
+          if (entry.link[j].rel === "alternate") {
+            href = entry.link[j].href;
+            break;
+          }
+        }
+        var m = title.match(/(?:Episode|Ep\.?)\s*(\d+)/i);
+        var epNum = m ? parseInt(m[1], 10) : (idx + 1);
+        return { epNum: epNum, title: title, href: href };
+      }).filter(function(item) { return !!item.href; });
+
+      // Sort strictly in numerical order: 1, 2, 3 ... 150
+      parsed.sort(function(a, b) { return a.epNum - b.epNum; });
+
+      var currentPath = window.location.pathname;
+      var activeIndex = -1;
+      var buttons = [];
+
+      parsed.forEach(function(item, idx) {
+        var a = document.createElement("a");
+        var isActive = item.href.indexOf(currentPath) !== -1;
+        if (isActive) activeIndex = idx;
+        a.className = "ep-num-btn" + (isActive ? " active-ep" : "");
+        a.href = item.href;
+        a.textContent = item.epNum;
+        a.title = item.title;
+        a.setAttribute("data-ep", String(item.epNum));
+        epGrid.appendChild(a);
+        buttons.push(a);
+      });
+
+      // Setup Next Episode Smartlink Unlock Button
+      if (activeIndex !== -1 && activeIndex + 1 < parsed.length) {
+        setupNextEpisodeUnlock(parsed[activeIndex + 1].href, parsed[activeIndex + 1].title);
+      } else if (fallbackNextUrl) {
+        setupNextEpisodeUnlock(fallbackNextUrl, "Next Episode");
+      }
+
+      if (countBadge) countBadge.textContent = parsed.length + " Episodes";
+      if (filterInput && parsed.length >= 15) {
+        filterInput.style.display = "inline-block";
+        filterInput.addEventListener("input", function() {
+          var q = filterInput.value.trim();
+          buttons.forEach(function(btn) {
+            btn.style.display = (!q || btn.getAttribute("data-ep").indexOf(q) !== -1) ? "flex" : "none";
+          });
+        });
+      }
+      seriesBox.style.display = "block";
+    })
+    .catch(function() {
+      if (fallbackNextUrl) setupNextEpisodeUnlock(fallbackNextUrl, "Next Episode");
+    });
+})();
+//]]>
   </script>
 </body>
 </html>
