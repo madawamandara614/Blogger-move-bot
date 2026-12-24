@@ -1,0 +1,97 @@
+name: Blogger Auto-Episode Publisher
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "YouTube Video URL (e.g. https://youtu.be/VIDEO_ID)"
+        required: true
+        type: string
+      movie_title:
+        description: "Drama / Movie Title (Sinhala or English — leave blank to auto-detect)"
+        required: false
+        default: ""
+        type: string
+      extra_labels:
+        description: "Extra Category Labels (comma-separated, e.g. K-Drama or Anime or Horror)"
+        required: false
+        default: ""
+        type: string
+      publish_as_draft:
+        description: "Save as Blogger Drafts first? (true / false)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      force_run:
+        description: "Re-process even if already in done.txt?"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-episodes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install FFmpeg & Python Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Blogger Episode Bot
+        env:
+          CUSTOM_VIDEO_URL: ${{ github.event.inputs.video_url }}
+          MOVIE_TITLE: ${{ github.event.inputs.movie_title }}
+          EXTRA_LABELS: ${{ github.event.inputs.extra_labels }}
+          PUBLISH_AS_DRAFT: ${{ github.event.inputs.publish_as_draft }}
+          FORCE_RUN: ${{ github.event.inputs.force_run }}
+          EPISODE_DURATION: "300"
+          CF_WORKER_URL: ${{ secrets.CF_WORKER_URL }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_STORAGE_CHAT_ID: ${{ secrets.TELEGRAM_STORAGE_CHAT_ID }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
+          YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
+          BLOGGER_BLOG_ID: ${{ secrets.BLOGGER_BLOG_ID }}
+          BLOGGER_CLIENT_ID: ${{ secrets.BLOGGER_CLIENT_ID }}
+          BLOGGER_CLIENT_SECRET: ${{ secrets.BLOGGER_CLIENT_SECRET }}
+          BLOGGER_REFRESH_TOKEN: ${{ secrets.BLOGGER_REFRESH_TOKEN }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          DIRECT_LINK_URL: ${{ secrets.DIRECT_LINK_URL }}
+          UNLOCK_WAIT_SECONDS: "5"
+          COMMUNITY_JOIN_URL: ${{ secrets.COMMUNITY_JOIN_URL }}
+        run: python blogger_episode_bot.py
+
+      - name: Commit done.txt state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add done.txt || true
+          git diff --cached --quiet || git commit -m "chore: mark video published to Blogger"
+          git push || true
