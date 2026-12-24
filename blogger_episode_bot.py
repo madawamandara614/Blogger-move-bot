@@ -105,8 +105,14 @@ BLOGGER_CLIENT_SECRET = (os.getenv("BLOGGER_CLIENT_SECRET") or os.getenv("YT_CLI
 BLOGGER_REFRESH_TOKEN = os.getenv("BLOGGER_REFRESH_TOKEN", "").strip()
 PUBLISH_AS_DRAFT = os.getenv("PUBLISH_AS_DRAFT", "false").lower() == "true"
 
-# Adsterra / Monetag Settings
-DIRECT_LINK_URL = os.getenv("DIRECT_LINK_URL", "").strip()
+# Subtitle Toggle (OFF by default — set ENABLE_SINHALA_SUBS=true to re-enable)
+ENABLE_SINHALA_SUBS = os.getenv("ENABLE_SINHALA_SUBS", "false").lower() == "true"
+
+# Adsterra / Monetag Settings (Uses GitHub Secret DIRECT_LINK_URL or your default Smartlink)
+DIRECT_LINK_URL = (
+    os.getenv("DIRECT_LINK_URL", "").strip()
+    or "https://directyp.org/4/d9543b28b50156b6ae28a68e81bcdd85"
+)
 UNLOCK_WAIT_SECONDS = int(os.getenv("UNLOCK_WAIT_SECONDS", "5"))
 TOP_AD_HTML = os.getenv("TOP_AD_HTML", "").strip()
 MIDDLE_AD_HTML = os.getenv("MIDDLE_AD_HTML", "").strip()
@@ -1083,20 +1089,33 @@ def build_blogger_episode_html(
     sinhala_recap,
     next_ep_url=None,
 ):
-    subs_json = json.dumps(sinhala_subs, ensure_ascii=False).replace("</", "<\\/")
-    sub_count = len(sinhala_subs)
-    sub_init_msg = f"▶ වීඩියෝව Play කරන්න — සිංහල උපසිරැසි සූදානම් ({sub_count})" if sub_count else "මෙම කොටසට උපසිරැසි හමු නොවීය"
     thumb_url = f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    use_subs = ENABLE_SINHALA_SUBS and bool(sinhala_subs)
+    subtitle_badge = " | Sinhala Subtitles" if use_subs else ""
 
     if next_ep_url:
+        if DIRECT_LINK_URL and DIRECT_LINK_URL.startswith("http"):
+            unlock_control_html = (
+                f'<a id="unlock-btn-{ep_number}" href="{DIRECT_LINK_URL}" target="_blank" '
+                f'rel="noopener noreferrer" '
+                f'style="display:inline-block;cursor:pointer;padding:13px 26px;background:#e50914;'
+                f'color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;">'
+                f'🔓 Episode {ep_number + 1} Unlock කරන්න</a>'
+            )
+        else:
+            unlock_control_html = (
+                f'<button id="unlock-btn-{ep_number}" type="button" '
+                f'style="cursor:pointer;padding:13px 26px;background:#e50914;color:#fff;border:none;'
+                f'border-radius:8px;font-weight:bold;font-size:16px;">'
+                f'🔓 Episode {ep_number + 1} Unlock කරන්න</button>'
+            )
+
         next_section_html = f"""
   <div id="unlock-box-{ep_number}" style="text-align:center;margin:22px 0;padding:16px;background:#1c202d;border:1px solid rgba(229,9,20,0.4);border-radius:10px;">
     <p style="margin:0 0 12px 0;font-size:15px;color:#f3f4f6;font-weight:600;">
       ඊළඟ කොටස (Episode {ep_number + 1}) බලන්න පහත බටන් එක ඔබන්න
     </p>
-    <button id="unlock-btn-{ep_number}" type="button" style="cursor:pointer;padding:13px 26px;background:#e50914;color:#fff;border:none;border-radius:8px;font-weight:bold;font-size:16px;">
-      🔓 Episode {ep_number + 1} Unlock කරන්න
-    </button>
+    {unlock_control_html}
     <a id="next-link-{ep_number}" href="{next_ep_url}" style="display:none;padding:13px 26px;background:#16a34a;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:16px;">
       ▶ Episode {ep_number + 1} බලන්න &#8594;
     </a>
@@ -1109,58 +1128,18 @@ def build_blogger_episode_html(
   </div>
 """
 
-    community_html = (
-        f"""
-  <div style="text-align:center;margin:18px 0;">
-    <a href="{COMMUNITY_JOIN_URL}" target="_blank" rel="noopener" style="display:inline-block;padding:11px 22px;background:#0088cc;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">
-      📢 අලුත් කතා දාපු ගමන් බලන්න අපේ Channel එකට Join වෙන්න
-    </a>
-  </div>
-"""
-        if COMMUNITY_JOIN_URL
-        else ""
-    )
-
-    return f"""
-<!-- Hidden YouTube Thumbnail so Blogger Homepage Card auto-detects featuredImage -->
-<img src="{thumb_url}" alt="{movie_title} Episode {ep_number}" style="display:none;"/>
-
-<div style="max-width:820px;margin:0 auto;line-height:1.6;">
-  <p style="font-size:14px;color:#9ca3af;margin-bottom:12px;">
-    <strong>{movie_title}</strong> — {ep_number} වන කොටස (මුළු කොටස් {total_episodes}න්) | Sinhala Subtitles
-  </p>
-
-  <div style="margin:12px 0;text-align:center;">{TOP_AD_HTML}</div>
-
-  <!-- Native HTML5 Video Player Streaming Directly from Telegram via Cloudflare Worker -->
-  <div style="position:relative;border-radius:10px;overflow:hidden;background:#000;">
-    <video id="ep-video-{ep_number}" controls="controls" playsinline="playsinline" preload="metadata" poster="{thumb_url}" style="width:100%;display:block;max-height:520px;background:#000;">
-      <source src="{stream_url}" type="video/mp4"/>
-      ඔබේ browser එක වීඩියෝ සඳහා සහය නොදක්වයි.
-    </video>
-  </div>
-
+    sub_box_html = ""
+    sub_script_js = ""
+    if use_subs:
+        subs_json = json.dumps(sinhala_subs, ensure_ascii=True).replace("</", "<\/")
+        sub_init_msg = f"▶ වීඩියෝව Play කරන්න — සිංහල උපසිරැසි සූදානම් ({len(sinhala_subs)})"
+        sub_box_html = f"""
   <!-- Real-time Synced Sinhala Subtitle Box -->
   <div id="si-sub-box-{ep_number}" style="background:#000;color:#facc15;text-align:center;padding:14px 16px;margin-top:8px;border-radius:8px;border:1px solid rgba(250,204,21,0.25);min-height:58px;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center;">
     {sub_init_msg}
   </div>
-
-  <div style="margin:18px 0;text-align:center;">{MIDDLE_AD_HTML}</div>
-
-  {next_section_html}
-
-  <div style="background:#1c202d;border-left:4px solid #e50914;padding:14px 18px;border-radius:8px;margin-top:16px;">
-    <h3 style="margin:0 0 8px 0;font-size:16px;color:#fff;">මෙම කොටසේ කතා සාරාංශය (Episode {ep_number} Recap)</h3>
-    <p style="margin:0;font-size:15px;color:#d1d5db;">{sinhala_recap}</p>
-  </div>
-
-  {community_html}
-
-  <div style="margin:18px 0;text-align:center;">{BOTTOM_AD_HTML}</div>
-</div>
-
-<script>
-(function() {{
+"""
+        sub_script_js = f"""
   var subs = {subs_json};
   var video = document.getElementById("ep-video-{ep_number}");
   var subBox = document.getElementById("si-sub-box-{ep_number}");
@@ -1184,24 +1163,80 @@ def build_blogger_episode_html(
     video.addEventListener("seeked", syncSubtitles);
     setInterval(syncSubtitles, 250);
   }}
+"""
 
+    recap_html = (
+        f"""
+  <div style="background:#1c202d;border-left:4px solid #e50914;padding:14px 18px;border-radius:8px;margin-top:16px;">
+    <h3 style="margin:0 0 8px 0;font-size:16px;color:#fff;">මෙම කොටසේ කතා සාරාංශය (Episode {ep_number} Recap)</h3>
+    <p style="margin:0;font-size:15px;color:#d1d5db;">{sinhala_recap}</p>
+  </div>
+"""
+        if sinhala_recap
+        else ""
+    )
+
+    community_html = (
+        f"""
+  <div style="text-align:center;margin:18px 0;">
+    <a href="{COMMUNITY_JOIN_URL}" target="_blank" rel="noopener" style="display:inline-block;padding:11px 22px;background:#0088cc;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold;font-size:15px;">
+      📢 අලුත් කතා දාපු ගමන් බලන්න අපේ Channel එකට Join වෙන්න
+    </a>
+  </div>
+"""
+        if COMMUNITY_JOIN_URL
+        else ""
+    )
+
+    return f"""
+<!-- Hidden YouTube Thumbnail so Blogger Homepage Card auto-detects featuredImage -->
+<img src="{thumb_url}" alt="{movie_title} Episode {ep_number}" style="display:none;"/>
+
+<div style="max-width:820px;margin:0 auto;line-height:1.6;">
+  <p style="font-size:14px;color:#9ca3af;margin-bottom:12px;">
+    <strong>{movie_title}</strong> — {ep_number} වන කොටස (මුළු කොටස් {total_episodes}න්){subtitle_badge}
+  </p>
+
+  <div style="margin:12px 0;text-align:center;">{TOP_AD_HTML}</div>
+
+  <!-- Native HTML5 Video Player Streaming Directly from Telegram via Cloudflare Worker -->
+  <div style="position:relative;border-radius:10px;overflow:hidden;background:#000;">
+    <video id="ep-video-{ep_number}" controls="controls" playsinline="playsinline" preload="metadata" poster="{thumb_url}" style="width:100%;display:block;max-height:520px;background:#000;">
+      <source src="{stream_url}" type="video/mp4"/>
+      ඔබේ browser එක වීඩියෝ සඳහා සහය නොදක්වයි.
+    </video>
+  </div>
+
+  {sub_box_html}
+
+  <div style="margin:18px 0;text-align:center;">{MIDDLE_AD_HTML}</div>
+
+  {next_section_html}
+
+  {recap_html}
+
+  {community_html}
+
+  <div style="margin:18px 0;text-align:center;">{BOTTOM_AD_HTML}</div>
+</div>
+
+<script>
+(function() {{{sub_script_js}
   var unlockBtn = document.getElementById("unlock-btn-{ep_number}");
   var nextLink = document.getElementById("next-link-{ep_number}");
-  var directLink = "{DIRECT_LINK_URL}";
   var waitSeconds = {UNLOCK_WAIT_SECONDS};
 
   if (unlockBtn && nextLink) {{
     unlockBtn.addEventListener("click", function() {{
-      if (directLink && directLink.indexOf("http") === 0) {{
-        window.open(directLink, "_blank", "noopener");
-      }}
-      unlockBtn.disabled = true;
+      if (unlockBtn.getAttribute("data-started") === "1") return;
+      unlockBtn.setAttribute("data-started", "1");
       unlockBtn.style.background = "#4b5563";
+      unlockBtn.style.pointerEvents = "none";
       var remaining = waitSeconds;
       unlockBtn.textContent = "⏳ රැඳී සිටින්න... " + remaining + "s";
 
       var timer = setInterval(function() {{
-        remaining--;
+        remaining = remaining - 1;
         if (remaining <= 0) {{
           clearInterval(timer);
           unlockBtn.style.display = "none";
@@ -1286,10 +1321,14 @@ def process_to_blogger(vid):
         if total_dur <= 0:
             raise Exception("Downloaded video has invalid duration.")
 
-        # 2. Fetch YouTube captions or fallback to Groq Whisper audio transcription
-        segments = fetch_youtube_transcript(vid, wd)
-        if not segments:
-            segments = transcribe_long_audio_groq(src_video, wd)
+        # 2. Fetch YouTube captions / Groq Whisper ONLY if ENABLE_SINHALA_SUBS is enabled
+        if ENABLE_SINHALA_SUBS:
+            segments = fetch_youtube_transcript(vid, wd)
+            if not segments:
+                segments = transcribe_long_audio_groq(src_video, wd)
+        else:
+            print("Sinhala subtitles disabled (ENABLE_SINHALA_SUBS=false). Skipping transcript/translation.")
+            segments = []
 
         movie_title = MOVIE_TITLE or orig_title
         episodes = split_segments_into_episodes(segments, total_dur, ep_sec=EPISODE_DURATION)
@@ -1319,12 +1358,18 @@ def process_to_blogger(vid):
             if os.path.exists(ep_mp4):
                 os.remove(ep_mp4)
 
-            # C. Translate episode subtitles to Sinhala + generate Sinhala recap
-            print(f"Translating Episode {ep_num}/{total_eps} subtitles to Sinhala...")
-            si_subs, recap = translate_episode_to_sinhala(movie_title, ep_num, ep["subtitles"])
+            # C. Translate episode subtitles to Sinhala ONLY if ENABLE_SINHALA_SUBS is true
+            if ENABLE_SINHALA_SUBS:
+                print(f"Translating Episode {ep_num}/{total_eps} subtitles to Sinhala...")
+                si_subs, recap = translate_episode_to_sinhala(movie_title, ep_num, ep["subtitles"])
+                post_title = f"{movie_title} - Episode {ep_num} (Sinhala Sub)"
+                labels = [movie_title, "Sinhala Sub", "Episodes"] + EXTRA_LABELS
+            else:
+                si_subs, recap = [], ""
+                post_title = f"{movie_title} - Episode {ep_num}"
+                labels = [movie_title, "Episodes"] + EXTRA_LABELS
 
-            # D. Publish Blogger post with HTML5 <video> player + Synced Sinhala Subtitles
-            post_title = f"{movie_title} - Episode {ep_num} (Sinhala Sub)"
+            # D. Publish Blogger post with HTML5 <video> player + Direct Link Unlock Button
             html_content = build_blogger_episode_html(
                 video_id=vid,
                 stream_url=stream_url,
@@ -1335,8 +1380,6 @@ def process_to_blogger(vid):
                 sinhala_recap=recap,
                 next_ep_url=next_ep_url,
             )
-
-            labels = [movie_title, "Sinhala Sub", "Episodes"] + EXTRA_LABELS
             if ep_num == 1:
                 labels.append("Series")  # Shows 1 Drama Cover Card on Homepage!
 
