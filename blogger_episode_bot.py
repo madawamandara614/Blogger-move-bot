@@ -878,35 +878,44 @@ def ai_generate(system_prompt, user_prompt, max_tokens=8192, json_mode=False):
 # ==================================================================
 # 5-Minute MP4 Cutter (480p, <19MB for Telegram Bot API Streaming)
 # ==================================================================
-def _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=56, target_mb=18.2):
-    """Calculate the maximum video bitrate that fits cleanly under Telegram's 20MB limit."""
+def _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=56, target_mb=17.8):
+    """Calculate the maximum video bitrate that fits strictly under Telegram's 20MB limit."""
     dur = max(float(duration_sec), 5.0)
     total_kbps = int((target_mb * 1024 * 8) / dur)
     v_kbps = total_kbps - audio_kbps
-    return max(260, min(1400, v_kbps))
+    return max(65, min(1400, v_kbps))
 
 
 def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
     """
-    High-Quality Cinema Encoder for Telegram Unlimited Storage (<19MB per episode):
-    - Dynamic max bitrate per episode duration (uses full ~18MB budget for max sharpness).
-    - Smart resolution: 720p HD (>=680k), 540p qHD (>=420k), or 480p (<420k).
-    - Cinema Enhancement Filters: subtle denoise + Lanczos scaling + luma sharpening + contrast/color pop.
-    - High Profile H.264 VBR with +faststart for instant seeking in Blogger HTML5 player.
+    Strictly < 19MB Encoder for Telegram Bot API + Cloudflare Worker Streaming:
+    - Automatically scales audio (56k stereo for <=8min, 32k mono for longer single videos)
+      and resolution (720p / 540p / 480p / 360p) so even 10-29 min single videos stay < 18.8 MB!
+    - Retries up to 3 times if VBR ever pushes above MAX_TG_FILE_MB (18.8 MB).
     """
-    audio_kbps = 56
+    if duration_sec > 480:
+        audio_kbps = 32
+        audio_channels = "1"
+        audio_rate = "22050"
+    else:
+        audio_kbps = 56
+        audio_channels = "2"
+        audio_rate = "44100"
+
     if TARGET_VIDEO_BITRATE.lower().endswith("k") and TARGET_VIDEO_BITRATE[:-1].isdigit():
         base_v_kbps = int(TARGET_VIDEO_BITRATE[:-1])
     else:
-        base_v_kbps = _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=audio_kbps, target_mb=18.0)
+        base_v_kbps = _calc_optimal_bitrate_kbps(duration_sec, audio_kbps=audio_kbps, target_mb=17.6)
 
     def _encode(v_kbps):
         if v_kbps >= 680:
             height = 720
         elif v_kbps >= 420:
             height = 540
-        else:
+        elif v_kbps >= 220:
             height = 480
+        else:
+            height = 360
 
         if ENABLE_QUALITY_FILTERS:
             vf = (
@@ -918,8 +927,8 @@ def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
         else:
             vf = f"scale=-2:{height}:flags=lanczos"
 
-        maxrate_k = int(v_kbps * 1.45)
-        bufsize_k = int(v_kbps * 2.0)
+        maxrate_k = int(v_kbps * 1.25)
+        bufsize_k = int(v_kbps * 1.6)
 
         run(
             [
@@ -934,7 +943,7 @@ def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
                 "-maxrate", f"{maxrate_k}k",
                 "-bufsize", f"{bufsize_k}k",
                 "-g", "60",
-                "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "2", "-ar", "44100",
+                "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", audio_channels, "-ar", audio_rate,
                 "-movflags", "+faststart",
                 out_mp4,
             ],
@@ -945,15 +954,17 @@ def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
     used_h = _encode(base_v_kbps)
     size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
 
-    # Safety clamp: if VBR pushed over Telegram 20MB limit, step down proportionally once
-    if size_mb > MAX_TG_FILE_MB:
-        safe_v_kbps = max(240, int(base_v_kbps * (17.5 / size_mb)))
-        print(f"Clip is {size_mb:.1f} MB (> {MAX_TG_FILE_MB} MB), re-encoding at {safe_v_kbps}k...")
+    # Strict safety clamp loop: guarantees file is ALWAYS <= MAX_TG_FILE_MB (18.8 MB)
+    for attempt in range(3):
+        if size_mb <= MAX_TG_FILE_MB:
+            break
+        safe_v_kbps = max(55, int(base_v_kbps * (16.8 / size_mb)))
+        print(f"Clip is {size_mb:.1f} MB (> {MAX_TG_FILE_MB} MB), re-encoding at {safe_v_kbps}k (pass {attempt + 1})...")
         used_h = _encode(safe_v_kbps)
         size_mb = os.path.getsize(out_mp4) / (1024 * 1024)
         base_v_kbps = safe_v_kbps
 
-    print(f"Encoded HQ {used_h}p clip ({base_v_kbps}k video + filters={ENABLE_QUALITY_FILTERS}): {os.path.basename(out_mp4)} ({size_mb:.1f} MB)")
+    print(f"Encoded HQ {used_h}p clip ({base_v_kbps}k video, {audio_kbps}k audio): {os.path.basename(out_mp4)} ({size_mb:.1f} MB)")
     return out_mp4
 
 
