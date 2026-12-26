@@ -71,6 +71,9 @@ MAX_VIDEO_DURATION = int(os.getenv("MAX_VIDEO_DURATION", "14400"))          # Up
 TARGET_VIDEO_BITRATE = os.getenv("TARGET_VIDEO_BITRATE", "").strip()        # Auto-calculated per clip under 19MB
 MAX_TG_FILE_MB = float(os.getenv("MAX_TG_FILE_MB", "18.8"))                 # Strictly under Telegram 20MB getFile limit
 ENABLE_QUALITY_FILTERS = os.getenv("ENABLE_QUALITY_FILTERS", "true").lower() == "true"
+ENABLE_REELS_TEASER = os.getenv("ENABLE_REELS_TEASER", "true").lower() == "true"
+REELS_TEASER_DURATION = int(os.getenv("REELS_TEASER_DURATION", "55"))  # 55s vertical Reels/TikTok/Shorts clip
+REELS_START_SECONDS = int(os.getenv("REELS_START_SECONDS", "90"))      # Start at 1:30 (90s) on every video
 
 # Cloudflare Worker Stream Proxy + Telegram Storage / Forward Input Channel
 CF_WORKER_URL = os.getenv("CF_WORKER_URL", "").strip().rstrip("/")
@@ -1447,6 +1450,154 @@ def download_telegram_video(chat_id, message_id, file_id, file_size, dest_path):
     return dest_path
 
 
+
+def _generate_copyright_free_bgm(duration_sec, out_aac):
+    """
+    Uses repo's bgm.mp3 (or random file in bgm/) if present; otherwise synthesizes
+    a 100% copyright-free dark cinematic ambient pulse track via FFmpeg.
+    """
+    candidates = []
+    if os.path.exists("bgm.mp3"):
+        candidates.append("bgm.mp3")
+    if os.path.isdir("bgm"):
+        for ext in ("*.mp3", "*.wav", "*.m4a"):
+            candidates.extend(glob.glob(os.path.join("bgm", ext)))
+
+    if candidates:
+        import random
+        chosen = random.choice(candidates)
+        print(f"Using custom copyright-free BGM: {chosen}")
+        run(
+            [
+                "ffmpeg", "-y", "-stream_loop", "-1", "-i", chosen,
+                "-t", f"{duration_sec:.2f}",
+                "-af", f"volume=0.85,afade=t=in:st=0:d=1.2,afade=t=out:st={max(0.5, duration_sec - 2.0):.2f}:d=1.8",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                out_aac,
+            ],
+            timeout=120,
+        )
+        return out_aac
+
+    # Built-in 100% copyright-free cinematic suspense synth pulse (zero external files needed)
+    expr = (
+        "0.22*sin(2*PI*110*t)*(0.6+0.4*sin(2*PI*2*t))"
+        "+0.14*sin(2*PI*164.81*t)*(0.5+0.5*sin(2*PI*0.5*t))"
+        "+0.10*sin(2*PI*220*t)*(0.5+0.5*cos(2*PI*1*t))"
+        "+0.08*sin(2*PI*55*t)"
+    )
+    run(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", f"aevalsrc={expr}:s=44100:d={duration_sec:.2f}",
+            "-af", f"lowpass=f=1600,aecho=0.8:0.88:240:0.35,afade=t=in:st=0:d=1.5,afade=t=out:st={max(0.5, duration_sec - 2.0):.2f}:d=2.0",
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+            out_aac,
+        ],
+        timeout=120,
+    )
+    return out_aac
+
+
+def create_and_send_reels_teaser(src_video, movie_title, post_url, wd):
+    """
+    Creates a copyright-safe 9:16 vertical Reels / TikTok / Shorts teaser clip:
+    - Original audio completely removed
+    - Replaced with 100% copyright-free background music
+    - Horizontally mirrored (hflip) + 1.08x speed-up + subtle 4% crop & color pop
+    - 720x1280 blurred-background vertical Reels frame + hook CTA text
+    - Sent directly to your Telegram chat ready to upload!
+    """
+    if not (ENABLE_REELS_TEASER and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        return
+    try:
+        total_dur = media_duration(src_video)
+        if total_dur < 10:
+            return
+
+        speed = 1.08
+        target_out_sec = min(float(REELS_TEASER_DURATION), max(12.0, (total_dur * 0.7) / speed))
+        src_clip_sec = min(total_dur - 1.0, target_out_sec * speed)
+        start_sec = min(float(REELS_START_SECONDS), max(0.0, total_dur - src_clip_sec - 1.0))
+
+        bgm_path = os.path.join(wd, "reels_bgm.m4a")
+        reels_mp4 = os.path.join(wd, "reels_teaser.mp4")
+        _generate_copyright_free_bgm(target_out_sec, bgm_path)
+
+        # Find system font for clean Reels hook captions (optional safe fallback)
+        font_path = ""
+        for fp in (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ):
+            if os.path.exists(fp):
+                font_path = fp
+                break
+
+        base_chain = (
+            "[0:v]crop=iw*0.95:ih*0.95,setpts=PTS/1.08,"
+            "hqdn3d=1.2:1.2:3:3,unsharp=5:5:0.9:5:5:0.0,"
+            "eq=contrast=1.10:saturation=1.15:brightness=0.01,split=2[bg][fg];"
+            "[bg]scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,boxblur=18:2[bgb];"
+            "[fg]scale=720:1280:force_original_aspect_ratio=decrease[fgs];"
+            "[bgb][fgs]overlay=(W-w)/2:(H-h)/2"
+        )
+        if font_path:
+            vf_complex = (
+                base_chain
+                + f",drawtext=fontfile='{font_path}':text='WAIT FOR THE ENDING...':fontcolor=yellow:fontsize=34:box=1:boxcolor=black@0.65:boxborderw=10:x=(w-text_w)/2:y=110"
+                + f",drawtext=fontfile='{font_path}':text='FULL EPISODES FREE - LINK IN BIO':fontcolor=white:fontsize=30:box=1:boxcolor=red@0.85:boxborderw=12:x=(w-text_w)/2:y=h-170[vout]"
+            )
+        else:
+            vf_complex = base_chain + "[vout]"
+
+        run(
+            [
+                "ffmpeg", "-y",
+                "-ss", f"{start_sec:.2f}",
+                "-t", f"{src_clip_sec:.2f}",
+                "-i", src_video,
+                "-i", bgm_path,
+                "-filter_complex", vf_complex,
+                "-map", "[vout]",
+                "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "fast", "-crf", "24", "-pix_fmt", "yuv420p",
+                "-c:a", "copy",
+                "-shortest",
+                "-movflags", "+faststart",
+                reels_mp4,
+            ],
+            timeout=480,
+        )
+
+        if not os.path.exists(reels_mp4) or os.path.getsize(reels_mp4) < 50000:
+            return
+
+        caption = (
+            f"🎬 <b>{movie_title}</b> (Reels / TikTok / Shorts Ready)\n\n"
+            f"🔥 Watch Full Series Free 👇\n{post_url or 'https://dramahubi.blogspot.com'}\n\n"
+            f"#shortdrama #dramaclips #movierecap #watchfree #viraldrama"
+        )
+        with open(reels_mp4, "rb") as vf:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
+                data={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "caption": caption[:1024],
+                    "parse_mode": "HTML",
+                    "supports_streaming": "true",
+                },
+                files={"video": ("reels_teaser.mp4", vf, "video/mp4")},
+                timeout=240,
+            )
+        if r.status_code == 200 and r.json().get("ok"):
+            print(f"Sent copyright-free Reels teaser for '{movie_title}' to Telegram!")
+        else:
+            print(f"Reels Telegram send warning: {r.text[:160]}")
+    except Exception as e:
+        print(f"Reels teaser warning (non-fatal): {str(e)[:180]}")
+
+
 def publish_video_file_to_blogger(
     src_video,
     movie_title,
@@ -1519,6 +1670,7 @@ def publish_video_file_to_blogger(
             f"👉 Link: {post_url or 'Blogger Drafts'}"
         )
         send_telegram_notice(TELEGRAM_CHAT_ID, msg)
+        create_and_send_reels_teaser(src_video, movie_title, post_url, wd)
         return post_url
 
     # CASE 2: Video is 30 minutes or LONGER (>= 1800s) -> Split into 5-minute episodes
@@ -1583,6 +1735,7 @@ def publish_video_file_to_blogger(
         f"👉 Episode 1: {ep1_url or 'Blogger Drafts'}"
     )
     send_telegram_notice(TELEGRAM_CHAT_ID, msg)
+    create_and_send_reels_teaser(src_video, movie_title, ep1_url, wd)
     return ep1_url
 
 
