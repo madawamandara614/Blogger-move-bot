@@ -973,28 +973,38 @@ def cut_episode_mp4_for_telegram(src_video, start_sec, duration_sec, out_mp4):
 
 def upload_episode_to_telegram_storage(mp4_path, caption):
     """
-    Uploads the 5-minute MP4 clip to your private Telegram Storage Channel as a document
-    (so Telegram keeps the exact MP4 intact) and returns its permanent file_id.
+    Uploads the MP4 clip to your private Telegram Storage Channel as a document
+    with automatic retries on network/write timeouts and returns its permanent file_id.
     """
     if not (TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID):
         raise Exception("Set TELEGRAM_BOT_TOKEN and TELEGRAM_STORAGE_CHAT_ID in GitHub Secrets.")
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendDocument"
-    with open(mp4_path, "rb") as f:
-        r = requests.post(
-            url,
-            data={"chat_id": TELEGRAM_STORAGE_CHAT_ID, "caption": caption[:1024]},
-            files={"document": (os.path.basename(mp4_path), f, "video/mp4")},
-            timeout=300,
-        )
-    r.raise_for_status()
-    res_json = r.json()
-    if not res_json.get("ok"):
-        raise Exception(f"Telegram upload failed: {res_json}")
-    doc = (res_json.get("result") or {}).get("document") or (res_json.get("result") or {}).get("video")
-    file_id = (doc or {}).get("file_id")
-    if not file_id:
-        raise Exception(f"Telegram did not return a file_id: {res_json}")
-    return file_id
+    last_err = None
+    for attempt in range(1, 5):
+        try:
+            with open(mp4_path, "rb") as f:
+                r = requests.post(
+                    url,
+                    data={"chat_id": TELEGRAM_STORAGE_CHAT_ID, "caption": caption[:1024]},
+                    files={"document": (os.path.basename(mp4_path), f, "video/mp4")},
+                    headers={"Connection": "close"},
+                    timeout=(30, 300),
+                )
+            r.raise_for_status()
+            res_json = r.json()
+            if not res_json.get("ok"):
+                raise Exception(f"Telegram upload failed: {res_json}")
+            doc = (res_json.get("result") or {}).get("document") or (res_json.get("result") or {}).get("video")
+            file_id = (doc or {}).get("file_id")
+            if not file_id:
+                raise Exception(f"Telegram did not return a file_id: {res_json}")
+            return file_id
+        except Exception as e:
+            last_err = e
+            wait_s = attempt * 6
+            print(f"Telegram upload attempt {attempt}/4 failed ({str(e)[:120]}). Retrying in {wait_s}s...")
+            time.sleep(wait_s)
+    raise Exception(f"Telegram upload failed after 4 attempts: {last_err}")
 
 
 # ==================================================================
@@ -1320,12 +1330,20 @@ def publish_to_blogger(service, title, html_content, labels):
         "content": html_content,
         "labels": list(dict.fromkeys([lbl for lbl in labels if lbl])),
     }
-    post = (
-        service.posts()
-        .insert(blogId=BLOGGER_BLOG_ID, body=body, isDraft=PUBLISH_AS_DRAFT)
-        .execute()
-    )
-    return post.get("url", "")
+    last_err = None
+    for attempt in range(1, 4):
+        try:
+            post = (
+                service.posts()
+                .insert(blogId=BLOGGER_BLOG_ID, body=body, isDraft=PUBLISH_AS_DRAFT)
+                .execute()
+            )
+            return post.get("url", "")
+        except Exception as e:
+            last_err = e
+            print(f"Blogger publish attempt {attempt}/3 warning: {str(e)[:120]}. Retrying...")
+            time.sleep(attempt * 5)
+    raise Exception(f"Blogger publish failed after 3 attempts: {last_err}")
 
 
 def send_telegram_notice(chat_id, text):
@@ -1578,22 +1596,28 @@ def create_and_send_reels_teaser(src_video, movie_title, post_url, wd):
             f"🔥 Watch Full Series Free 👇\n{post_url or 'https://dramahubi.blogspot.com'}\n\n"
             f"#shortdrama #dramaclips #movierecap #watchfree #viraldrama"
         )
-        with open(reels_mp4, "rb") as vf:
-            r = requests.post(
-                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
-                data={
-                    "chat_id": TELEGRAM_CHAT_ID,
-                    "caption": caption[:1024],
-                    "parse_mode": "HTML",
-                    "supports_streaming": "true",
-                },
-                files={"video": ("reels_teaser.mp4", vf, "video/mp4")},
-                timeout=240,
-            )
-        if r.status_code == 200 and r.json().get("ok"):
-            print(f"Sent copyright-free Reels teaser for '{movie_title}' to Telegram!")
-        else:
-            print(f"Reels Telegram send warning: {r.text[:160]}")
+        for attempt in range(1, 4):
+            try:
+                with open(reels_mp4, "rb") as vf:
+                    r = requests.post(
+                        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendVideo",
+                        data={
+                            "chat_id": TELEGRAM_CHAT_ID,
+                            "caption": caption[:1024],
+                            "parse_mode": "HTML",
+                            "supports_streaming": "true",
+                        },
+                        files={"video": ("reels_teaser.mp4", vf, "video/mp4")},
+                        headers={"Connection": "close"},
+                        timeout=(30, 240),
+                    )
+                if r.status_code == 200 and r.json().get("ok"):
+                    print(f"Sent copyright-free Reels teaser for '{movie_title}' to Telegram!")
+                    break
+                print(f"Reels Telegram send attempt {attempt}/3 warning: {r.text[:140]}")
+            except Exception as send_err:
+                print(f"Reels Telegram send attempt {attempt}/3 error: {str(send_err)[:140]}")
+            time.sleep(attempt * 5)
     except Exception as e:
         print(f"Reels teaser warning (non-fatal): {str(e)[:180]}")
 
